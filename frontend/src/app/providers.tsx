@@ -6,6 +6,7 @@ import { markHydrated } from "../hooks/useHydrated";
 import { getQueryClient } from "../api/queryClient";
 import AuthInitializer from "../components/auth/AuthInitializer";
 import SessionSync from "../components/auth/SessionSync";
+import { UserBoundary } from "../components/auth/UserBoundary";
 import { bindApiQueryClient } from "../api/authBridge";
 import StoreProvider from "./StoreProvider";
 import { ThemeProvider } from "../components/theme/ThemeProvider";
@@ -35,7 +36,7 @@ export default function Providers({
           <SessionSync />
           <ThemeProvider>
             <CartDrawerProvider>
-              {children}
+              <UserBoundary>{children}</UserBoundary>
               <CartPersistence />
             </CartDrawerProvider>
             <Toaster />
