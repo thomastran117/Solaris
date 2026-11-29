@@ -6,6 +6,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class HttpLoggerTest {
 
@@ -93,5 +95,35 @@ class HttpLoggerTest {
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/products");
         req.setQueryString("   ");
         assertDoesNotThrow(() -> HttpLogger.log(req, 200, 80));
+    }
+
+    // ── query redaction ───────────────────────────────────────────────────────
+
+    @ParameterizedTest(name = "{0} -> {1}")
+    @CsvSource(delimiter = '|', value = {
+            "token=abc123|token=***",
+            "page=2&token=abc&size=10|page=2&token=***&size=10",
+            "TOKEN=abc|TOKEN=***",
+            "id_token=x&state=y&nonce=z|id_token=***&state=***&nonce=***",
+            "code=c1&q=shoes|code=***&q=shoes",
+            "stepUpToken=s1|stepUpToken=***",
+            "to%6Ben=abc|to%6Ben=***",
+            "q=token|q=token",
+            "token|token",
+            "a=1&&b=2|a=1&&b=2"
+    })
+    void redactQuery_masksSensitiveValues(String in, String expected) {
+        assertEquals(expected, HttpLogger.redactQuery(in));
+    }
+
+    @Test
+    void redactQuery_nullAndEmpty_passThrough() {
+        assertNull(HttpLogger.redactQuery(null));
+        assertEquals("", HttpLogger.redactQuery(""));
+    }
+
+    @Test
+    void redactQuery_badPercentEncoding_isKeptVerbatim() {
+        assertEquals("%zz=1", HttpLogger.redactQuery("%zz=1"));
     }
 }

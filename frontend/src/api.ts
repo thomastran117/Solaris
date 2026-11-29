@@ -4,10 +4,12 @@ import type { ApiError, ApiMeta } from "./types/api";
 import { getAccessToken } from "./api/authBridge";
 import { isEnvelope } from "./api/envelope";
 import { refreshSession } from "./api/session";
+import { CSRF_HEADERS } from "./api/csrf";
 
 const api = axios.create({
   baseURL: Environment.backend_url,
   withCredentials: true, // send cookies for refresh
+  headers: { ...CSRF_HEADERS },
 });
 
 api.interceptors.request.use((config) => {

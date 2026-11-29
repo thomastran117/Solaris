@@ -8,64 +8,117 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 
+/**
+ * Issues and validates access tokens (short-lived JWTs) and refresh tokens (opaque,
+ * single-use, cache-backed).
+ *
+ * <h2>Session families</h2>
+ * Every sign-in starts a <em>session</em> identified by a random {@code sid}. The sid
+ * survives refresh-token rotation, is embedded in every access token as the {@code sid}
+ * claim, and is the unit of revocation:
+ * <ul>
+ *   <li>Refresh tokens are stored only as SHA-256 hashes and map to their sid.</li>
+ *   <li>A consumed token leaves a "spent" marker. Presenting a spent token again after the
+ *       reuse grace window is treated as theft: the whole session is revoked.</li>
+ *   <li>Revoking a session deletes its live refresh token and marks the sid revoked for one
+ *       access-token TTL, so outstanding access tokens for that session stop working too.</li>
+ * </ul>
+ */
 public interface TokenService {
+
+    /** JWT claim carrying the session id. */
+    String SID_CLAIM = "sid";
 
     UUID getUserIdFromToken(HttpServletRequest request);
 
     <T> T getClaimFromToken(String token, Function<Claims, T> claimsResolver);
 
+    /**
+     * Parses the token and builds an {@link Authentication} without any revocation checks.
+     * Request authentication must use {@link #authenticateAccessToken(String)} instead.
+     */
     Authentication getAuthentication(String token);
 
+    /**
+     * Validates an access token for request authentication: signature, issuer and expiry,
+     * then the logout blacklist, the session revocation marker (tokens with a {@code sid})
+     * or the per-user not-before watermark (legacy tokens without a {@code sid}).
+     *
+     * @return the authentication, or {@code null} when the token is revoked
+     * @throws RuntimeException when the token cannot be parsed or has expired
+     */
+    Authentication authenticateAccessToken(String rawToken);
+
+    /** Access token without a session id. Kept for tooling and tests; sign-in uses the sid overload. */
     String generateAccessToken(UUID userId, String role, String email);
 
+    String generateAccessToken(UUID userId, String role, String email, String sid);
+
+    /** Client attributes recorded with a session for display and device binding. */
+    record SessionClient(String deviceFingerprint, String userAgent, String ip) {
+        public static final SessionClient UNKNOWN = new SessionClient(null, null, null);
+    }
+
+    /** Tokens issued when a session starts. */
+    record IssuedSession(String sid, String accessToken, String refreshToken, long accessTokenExpiresInSeconds) {}
+
+    /** Starts a new session family and returns its first access/refresh token pair. */
+    IssuedSession startSession(UUID userId, String role, String email, SessionClient client);
+
     /**
-     * Creates an opaque refresh token and stores it in cache (revocable). Not a JWT.
+     * Starts a new session and returns only its refresh token. Convenience for tests and
+     * tooling; equivalent to {@link #startSession} with an unknown client.
      */
     String generateRefreshToken(UUID userId, String role, String email);
 
-    boolean validateRefreshToken(String token);
+    /** Payload stored with a session. */
+    record RefreshTokenPayload(UUID userId, String role, String email, String sid) {}
+
+    enum ConsumeStatus { VALID, INVALID, REUSED }
 
     /**
-     * Payload stored with a refresh token in cache.
+     * Outcome of consuming a refresh token. {@code payload} is set for {@code VALID}; for
+     * {@code REUSED} it carries the user and the (now revoked) session for auditing.
      */
-    record RefreshTokenPayload(UUID userId, String role, String email) {}
+    record ConsumeResult(ConsumeStatus status, RefreshTokenPayload payload) {
+        public static final ConsumeResult INVALID = new ConsumeResult(ConsumeStatus.INVALID, null);
+    }
 
     /**
-     * Returns payload for a valid cache-backed refresh token, or null if invalid/expired/revoked.
-     * Does NOT consume the token — use {@link #consumeRefreshToken} for one-time consumption.
+     * Atomically consumes a refresh token (GETDEL). Exactly one concurrent caller receives
+     * {@code VALID}. A replay of an already-consumed token inside the reuse grace window is
+     * {@code INVALID}; after it, the session is revoked and the result is {@code REUSED}.
      */
-    RefreshTokenPayload getRefreshTokenPayload(String refreshToken);
+    ConsumeResult consumeRefreshToken(String token);
 
     /**
-     * Atomically removes the token from cache (GETDEL) and cleans up the user-set index.
-     * Returns the stored payload, or null if the token was not found, already consumed, or expired.
-     * Exactly one concurrent caller receives a non-null result.
+     * Issues the next refresh token in an existing session after a successful
+     * {@link #consumeRefreshToken}. Returns {@code null} if the session was revoked meanwhile.
      */
-    RefreshTokenPayload consumeRefreshToken(String token);
-
-    /**
-     * Invalidates the old refresh token and issues a new one (rotation). Old token must be valid.
-     */
-    String rotateRefreshToken(String oldToken);
+    String continueSession(String sid, String role, String email);
 
     Map<String, Object> generateTokenPair(UUID userId, String role, String email);
 
     long getAccessTokenExpiresInSeconds();
 
-    /**
-     * Revoke a single refresh token (e.g. on logout).
-     */
+    /** Revokes the session that owns this refresh token (logout). */
     void revokeRefreshToken(String refreshToken);
 
+    /** Revokes one session and its outstanding access tokens. */
+    void revokeSession(String sid);
+
     /**
-     * Revoke all refresh tokens for a user (e.g. security reset, password change).
+     * Revokes every session of a user except {@code exceptSid} (may be null). When nothing is
+     * kept, also sets a not-before watermark so sid-less access tokens are rejected too.
      */
+    void revokeAllSessions(UUID userId, String exceptSid);
+
+    /** Revokes every session for a user (security reset, role change, suspension). */
     void revokeAllRefreshTokensForUser(UUID userId);
 
     /**
-     * Adds the raw access token to a short-lived blacklist so it cannot be re-used after
-     * logout, even within its remaining TTL. The blacklist entry expires after the
-     * configured access-token TTL, at which point the token would have expired anyway.
+     * Adds the access token to a short-lived blacklist so it cannot be re-used after
+     * logout, even within its remaining TTL. Stored as a hash, never the raw token.
      */
     void blacklistAccessToken(String rawToken);
 

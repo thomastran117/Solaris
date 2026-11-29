@@ -47,7 +47,7 @@ class WebSocketAuthChannelInterceptorTest {
         UUID userId = UUID.randomUUID();
         UsernamePasswordAuthenticationToken auth =
                 new UsernamePasswordAuthenticationToken(userId, null);
-        when(tokenService.getAuthentication("valid.token")).thenReturn(auth);
+        when(tokenService.authenticateAccessToken("valid.token")).thenReturn(auth);
 
         Message<?> result = interceptor.preSend(buildConnect("Bearer valid.token"), null);
 
@@ -65,10 +65,27 @@ class WebSocketAuthChannelInterceptorTest {
 
     @Test
     void preSend_invalidToken_throwsMessageDeliveryException() {
-        when(tokenService.getAuthentication(anyString()))
+        when(tokenService.authenticateAccessToken(anyString()))
                 .thenThrow(new RuntimeException("bad token"));
         assertThrows(MessageDeliveryException.class,
                 () -> interceptor.preSend(buildConnect("Bearer bad.token"), null));
+    }
+
+    @Test
+    void preSend_invalidToken_doesNotEchoParserMessage() {
+        when(tokenService.authenticateAccessToken(anyString()))
+                .thenThrow(new RuntimeException("JWT signature does not match: eyJhbGciOi"));
+        MessageDeliveryException ex = assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(buildConnect("Bearer bad.token"), null));
+        assertFalse(ex.getMessage().contains("eyJ"));
+    }
+
+    @Test
+    void preSend_revokedToken_throwsMessageDeliveryException() {
+        // authenticateAccessToken returns null for blacklisted or revoked-session tokens.
+        when(tokenService.authenticateAccessToken("revoked.token")).thenReturn(null);
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(buildConnect("Bearer revoked.token"), null));
     }
 
     @Test
@@ -76,6 +93,6 @@ class WebSocketAuthChannelInterceptorTest {
         Message<byte[]> send = buildSend();
         Message<?> result = interceptor.preSend(send, null);
         assertEquals(send, result);
-        verify(tokenService, never()).getAuthentication(anyString());
+        verify(tokenService, never()).authenticateAccessToken(anyString());
     }
 }

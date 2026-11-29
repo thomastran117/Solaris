@@ -33,7 +33,19 @@ export function needsDeviceVerification(
   );
 }
 
+export type OAuthProvider = "google" | "microsoft" | "apple";
+
+/** A single-use nonce the provider must embed in the ID token it returns. */
+export interface OAuthNonce {
+  nonce: string;
+  expiresIn: number;
+}
+
 export const authApi = {
+  /** Starts a provider sign-in: the backend accepts only ID tokens carrying this nonce. */
+  oauthNonce: (provider: OAuthProvider) =>
+    api.post<OAuthNonce>("/auth/oauth/nonce", { provider }),
+
   login: (body: Credentials) => api.post<LoginResponse>("/auth/login", body),
 
   google: (idToken: string) =>

@@ -139,7 +139,8 @@ public class OAuthServiceImpl implements OAuthService {
         if (!Boolean.TRUE.equals(payload.getEmailVerified())) {
             throw new InvalidOAuthTokenException("Google account email is not verified");
         }
-        return new OAuthUser(sub != null ? sub : "", email, (name != null && !name.isBlank()) ? name : email, "google");
+        return new OAuthUser(sub != null ? sub : "", email, (name != null && !name.isBlank()) ? name : email,
+                "google", getStringClaimFromPayload(payload, "nonce"));
     }
 
     @Override
@@ -183,7 +184,7 @@ public class OAuthServiceImpl implements OAuthService {
         if (sub == null || sub.isBlank()) {
             throw new InvalidOAuthTokenException("Missing Microsoft sub claim");
         }
-        return new OAuthUser(sub, email, name, "microsoft");
+        return new OAuthUser(sub, email, name, "microsoft", OAuthClaimUtils.getClaim(jwt, "nonce", null));
     }
 
     @Override
@@ -227,6 +228,6 @@ public class OAuthServiceImpl implements OAuthService {
         if (name == null || name.isBlank()) {
             name = email;
         }
-        return new OAuthUser(sub, email, name, "apple");
+        return new OAuthUser(sub, email, name, "apple", OAuthClaimUtils.getClaim(jwt, "nonce", null));
     }
 }

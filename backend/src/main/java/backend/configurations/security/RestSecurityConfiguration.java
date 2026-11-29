@@ -16,6 +16,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy;
 
 import java.io.IOException;
 import java.util.Map;
@@ -28,7 +29,8 @@ public class RestSecurityConfiguration {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtConfiguration jwtAuthFilter) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtConfiguration jwtAuthFilter,
+                                                   HeaderConfiguration headerConfiguration) throws Exception {
         http
             .headers(headers -> headers
                 // HSTS: instruct browsers to only connect via HTTPS for 1 year, including subdomains.
@@ -39,17 +41,21 @@ public class RestSecurityConfiguration {
                 )
                 // Prevent MIME-type sniffing (defence against content-injection attacks).
                 .contentTypeOptions(c -> {})
+                // Keep paths and query strings (which may carry one-time tokens) out of
+                // Referer headers sent to other origins.
+                .referrerPolicy(r -> r.policy(ReferrerPolicy.get(headerConfiguration.referrerPolicy())))
             )
-            // CSRF is intentionally disabled. This API uses two complementary mitigations that
-            // together neutralise CSRF for all cookie-backed endpoints:
+            // Spring's synchronizer-token CSRF is intentionally disabled. Mitigations:
             //   1. Access tokens are short-lived JWTs returned as JSON and stored in memory by
             //      the client — never in a cookie — so they cannot be sent by a cross-site form.
             //   2. The refresh-token cookie is HttpOnly + SameSite=Strict, so browsers refuse to
-            //      attach it to any cross-origin request, including form POSTs and XHR from a
-            //      foreign origin. This makes /auth/refresh and /auth/logout CSRF-safe without
-            //      requiring a synchronizer token.
-            // If SameSite is ever relaxed to Lax or None, or if any additional cookies are
-            // introduced that carry authentication state, CSRF tokens MUST be re-enabled here.
+            //      attach it to cross-site requests.
+            //   3. Every endpoint authenticated by that cookie (/auth/refresh, /auth/logout, …)
+            //      is annotated @CsrfGuarded, which requires X-Requested-With (forcing a CORS
+            //      preflight), rejects Sec-Fetch-Site: cross-site and checks Origin against
+            //      CORS_ALLOWED_ORIGINS. This keeps them safe where SameSite is relaxed to Lax
+            //      for local HTTP development.
+            // Any new cookie-authenticated endpoint MUST carry @CsrfGuarded.
             .csrf(AbstractHttpConfigurer::disable)
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .formLogin(AbstractHttpConfigurer::disable)

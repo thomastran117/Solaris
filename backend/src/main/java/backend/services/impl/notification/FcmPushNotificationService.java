@@ -28,9 +28,15 @@ public class FcmPushNotificationService implements PushNotificationService {
         }
         try {
             String messageId = FirebaseMessaging.getInstance().send(builder.build());
-            log.info("[PUSH] Sent to token={} messageId={}", token, messageId);
+            log.info("[PUSH] Sent to token={} messageId={}", maskToken(token), messageId);
         } catch (Exception e) {
-            throw new RuntimeException("FCM send failed for token=" + token + ": " + e.getMessage(), e);
+            throw new RuntimeException("FCM send failed for token=" + maskToken(token) + ": " + e.getMessage(), e);
         }
+    }
+
+    /** Device tokens address a user's device; log only enough to correlate. */
+    static String maskToken(String token) {
+        if (token == null) return "null";
+        return token.length() <= 6 ? "***" : "***" + token.substring(token.length() - 6);
     }
 }

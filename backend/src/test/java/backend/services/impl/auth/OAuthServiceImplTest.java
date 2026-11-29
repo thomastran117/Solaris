@@ -407,4 +407,41 @@ class OAuthServiceImplTest {
         //  that passing a 100-char token doesn't throw the length error)
         assertThrows(RuntimeException.class, () -> svc.verifyGoogleToken(VALID_TOKEN));
     }
+
+    // ── nonce claim extraction ────────────────────────────────────────────────
+
+    @Test
+    void google_nonceClaim_isReturned() throws Exception {
+        var token = mockGoogleToken("sub123", "user@test.com", true, "Test User");
+        when(token.getPayload().get("nonce")).thenReturn("n-google");
+        when(googleVerifier.verify(VALID_TOKEN)).thenReturn(token);
+        assertEquals("n-google", service().verifyGoogleToken(VALID_TOKEN).nonce());
+    }
+
+    @Test
+    void google_withoutNonce_returnsNullNonce() throws Exception {
+        var token = mockGoogleToken("sub123", "user@test.com", true, "Test User");
+        when(googleVerifier.verify(VALID_TOKEN)).thenReturn(token);
+        assertNull(service().verifyGoogleToken(VALID_TOKEN).nonce());
+    }
+
+    @Test
+    void microsoft_nonceClaim_isReturned() {
+        Jwt j = Jwt.withTokenValue("fake-token").header("alg", "RS256")
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(3600))
+                .claim("sub", "sub123").claim("preferred_username", "user@test.com")
+                .claim("nonce", "n-ms").build();
+        when(microsoftDecoder.decode(VALID_TOKEN)).thenReturn(j);
+        assertEquals("n-ms", service().verifyMicrosoftToken(VALID_TOKEN).nonce());
+    }
+
+    @Test
+    void apple_nonceClaim_isReturned() {
+        Jwt j = Jwt.withTokenValue("fake-token").header("alg", "RS256")
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(3600))
+                .claim("sub", "sub123").claim("email", "a@icloud.com")
+                .claim("nonce", "n-apple").build();
+        when(appleDecoder.decode(VALID_TOKEN)).thenReturn(j);
+        assertEquals("n-apple", service().verifyAppleToken(VALID_TOKEN).nonce());
+    }
 }

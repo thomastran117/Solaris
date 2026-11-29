@@ -35,12 +35,17 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         }
 
         String token = authHeader.substring(7);
+        Authentication auth;
         try {
-            Authentication auth = tokenService.getAuthentication(token);
-            accessor.setUser(auth);
+            auth = tokenService.authenticateAccessToken(token);
         } catch (Exception e) {
-            throw new MessageDeliveryException("Invalid JWT: " + e.getMessage());
+            // Never echo the parser message: it can include token fragments.
+            throw new MessageDeliveryException("Invalid or expired token");
         }
+        if (auth == null) {
+            throw new MessageDeliveryException("Invalid or expired token");
+        }
+        accessor.setUser(auth);
 
         return message;
     }

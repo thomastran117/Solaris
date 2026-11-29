@@ -5,7 +5,6 @@ import backend.models.core.User;
 import backend.models.core.UserDevice;
 import backend.models.enums.UserRole;
 import backend.models.enums.UserStatus;
-import backend.models.other.OAuthUser;
 import backend.repositories.UserDeviceRepository;
 import backend.repositories.UserRepository;
 import backend.services.intf.CacheService;
@@ -201,19 +200,6 @@ public abstract class AbstractIntegrationIT {
      */
     protected String bearer(String token) {
         return "Bearer " + token;
-    }
-
-    // ── OAuth mock helper ─────────────────────────────────────────────────────
-
-    /**
-     * Configures the mocked OAuthService to return a canned OAuthUser for any
-     * token passed to verifyGoogleToken / verifyMicrosoftToken / verifyAppleToken.
-     */
-    protected void mockOAuthUser(String email, String provider) {
-        OAuthUser oauthUser = new OAuthUser("sub-" + email, email, "Test User", provider);
-        when(oauthService.verifyGoogleToken(any())).thenReturn(oauthUser);
-        when(oauthService.verifyMicrosoftToken(any())).thenReturn(oauthUser);
-        when(oauthService.verifyAppleToken(any())).thenReturn(oauthUser);
     }
 
     // ── Request body builders ─────────────────────────────────────────────────

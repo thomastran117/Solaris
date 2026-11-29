@@ -148,7 +148,16 @@ Kafka carries activity, product, bundle, email, import, loyalty, fulfillment, an
 
 Successful authentication returns a short-lived access token for the `Authorization: Bearer` header and uses an HttpOnly refresh-token cookie. The Spring Security filter parses JWTs, while domain annotations and method security enforce access rules. The global HTTP rule permits requests through so controller/service-level policies and public endpoints can coexist.
 
-OAuth verification supports Google, Microsoft, and Apple configuration. Authentication also includes configurable rate limits, login lockout, device verification, password hashing, captcha verification, and optional risk step-up flows.
+OAuth verification supports Google, Microsoft, and Apple configuration. Every OAuth ID token must carry a single-use nonce issued by the backend. Authentication also includes configurable rate limits, login lockout, device verification, password hashing, captcha verification, and optional risk step-up flows.
+
+Sign-ins create **sessions** (`TokenService`). A session id survives refresh rotation and is carried in each access token's `sid` claim. `JwtConfiguration` (REST) and `WebSocketAuthChannelInterceptor` (STOMP) both authenticate through `TokenService.authenticateAccessToken`, which checks four things in turn:
+
+1. the signature and expiry;
+2. the logout blacklist;
+3. the session-revocation marker;
+4. a per-user not-before watermark, for tokens without a `sid`.
+
+Replaying a spent refresh token outside a short grace window revokes its session. See [Sessions](api-guide.md#sessions).
 
 ### Frontend Session Boundary
 
@@ -161,7 +170,7 @@ The browser holds the access token in memory only. The refresh token lives in th
 3. **Login page.** After a password or Google sign-in it navigates to `next`. It also navigates there immediately when a session is already restored. `next` must pass `safeNextPath()` (`src/lib/safeRedirect.ts`): only same-origin relative paths are honoured, and absolute, protocol-relative, backslash, control-character, and `/login`/`/auth/*` values fall back to `/dashboard`.
 4. **Backend.** It authorizes every API call. Roles, company membership, and tenant scope are never decided by the frontend.
 
-Because the cookie is `SameSite=Strict`, a top-level navigation from another site does not carry it. Examples are the Stripe Checkout or Billing Portal return to `/account` and links in emails. The proxy sends such a visit to `/login?next=…`. The login page's same-site refresh then succeeds and returns the user to `next` without asking for credentials. CSRF protection relies on `SameSite=Strict`, so do not relax it to avoid this extra hop.
+Because the cookie is `SameSite=Strict`, a top-level navigation from another site does not carry it. Examples are the Stripe Checkout or Billing Portal return to `/account` and links in emails. The proxy sends such a visit to `/login?next=…`. The login page's same-site refresh then succeeds and returns the user to `next` without asking for credentials. Do not relax `SameSite` to avoid this extra hop. CSRF protection has two layers: `SameSite=Strict` and the `@CsrfGuarded` header/origin check on every cookie-authenticated endpoint ([CSRF protection](api-guide.md#csrf-protection-for-cookie-endpoints)).
 
 ## Runtime Profiles and Seed Data
 

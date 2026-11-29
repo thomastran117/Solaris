@@ -10,6 +10,8 @@ import backend.models.other.OAuthUser;
 import backend.services.intf.auth.AuthService;
 import backend.services.intf.auth.DeviceService;
 import backend.services.intf.auth.EmailVerificationService;
+import backend.services.intf.AuthAuditLogger;
+import backend.services.intf.auth.OAuthNonceService;
 import backend.services.intf.auth.OAuthService;
 import backend.services.intf.auth.TokenService;
 import backend.services.intf.auth.UserService;
@@ -18,12 +20,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import backend.exceptions.http.ForbiddenException;
+import backend.exceptions.http.OAuthNonceInvalidException;
 import backend.exceptions.http.UnauthorizedException;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
-import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -37,12 +39,15 @@ class AuthServiceImplTest {
     private TokenService tokenService;
     private EmailVerificationService emailVerificationService;
     private DeviceService deviceService;
+    private OAuthNonceService nonceService;
+    private AuthAuditLogger audit;
     private AuthServiceImpl service;
 
     private static final ClientInfo CLIENT_INFO = new ClientInfo(
             "1.2.3.4", DeviceType.DESKTOP, "Chrome", "Windows", "Mozilla/5.0"
     );
     private static final String FINGERPRINT = "fp-abc123";
+    private static final String NONCE = "n-1";
 
     @BeforeEach
     void setUp() {
@@ -51,8 +56,10 @@ class AuthServiceImplTest {
         tokenService = mock(TokenService.class);
         emailVerificationService = mock(EmailVerificationService.class);
         deviceService = mock(DeviceService.class);
-        service = new AuthServiceImpl(userService, oauthService, tokenService,
-                emailVerificationService, deviceService, true);
+        nonceService = mock(OAuthNonceService.class);
+        audit = mock(AuthAuditLogger.class);
+        service = new AuthServiceImpl(userService, oauthService, nonceService, tokenService,
+                emailVerificationService, deviceService, audit, true);
 
         // Inject ClientInfo into Spring's request context so ClientRequestContext.get() works
         MockHttpServletRequest req = new MockHttpServletRequest();
@@ -60,10 +67,10 @@ class AuthServiceImplTest {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(req));
 
         when(deviceService.computeFingerprint(CLIENT_INFO.userAgent())).thenReturn(FINGERPRINT);
-        when(tokenService.generateTokenPair(any(), any(), any())).thenReturn(Map.of(
-                "accessToken", "access-tok",
-                "refreshToken", "refresh-tok"
-        ));
+        when(tokenService.startSession(any(), any(), any(), any()))
+                .thenReturn(new TokenService.IssuedSession("sid-1", "access-tok", "refresh-tok", 900L));
+        when(tokenService.consumeRefreshToken(any())).thenReturn(TokenService.ConsumeResult.INVALID);
+        when(nonceService.consume(anyString(), eq(NONCE))).thenReturn(true);
     }
 
     @AfterEach
@@ -106,7 +113,7 @@ class AuthServiceImplTest {
     void googleAuthenicate_knownDevice_returnsSuccessResult() {
         User user = makeUser(TestIds.uuid(2));
         when(oauthService.verifyGoogleToken("g-id-token"))
-                .thenReturn(new OAuthUser("sub", "g@test.com", "Google User", "google"));
+                .thenReturn(new OAuthUser("sub", "g@test.com", "Google User", "google", NONCE));
         when(userService.loginOrSignupGoogle(any(OAuthUser.class))).thenReturn(user);
         when(deviceService.isKnownDevice(TestIds.uuid(2), FINGERPRINT)).thenReturn(true);
 
@@ -120,7 +127,7 @@ class AuthServiceImplTest {
     void googleAuthenicate_unknownDevice_returnsPendingVerification() {
         User user = makeUser(TestIds.uuid(2), "g@test.com");
         when(oauthService.verifyGoogleToken("g-id-token"))
-                .thenReturn(new OAuthUser("sub", "g@test.com", "Google User", "google"));
+                .thenReturn(new OAuthUser("sub", "g@test.com", "Google User", "google", NONCE));
         when(userService.loginOrSignupGoogle(any(OAuthUser.class))).thenReturn(user);
         when(deviceService.isKnownDevice(TestIds.uuid(2), FINGERPRINT)).thenReturn(false);
 
@@ -136,7 +143,7 @@ class AuthServiceImplTest {
     void microsoftAuthenticate_knownDevice_returnsSuccessResult() {
         User user = makeUser(TestIds.uuid(3));
         when(oauthService.verifyMicrosoftToken("ms-tok"))
-                .thenReturn(new OAuthUser("sub", "m@test.com", "MS User", "microsoft"));
+                .thenReturn(new OAuthUser("sub", "m@test.com", "MS User", "microsoft", NONCE));
         when(userService.loginOrSignupMicrosoft(any(OAuthUser.class))).thenReturn(user);
         when(deviceService.isKnownDevice(TestIds.uuid(3), FINGERPRINT)).thenReturn(true);
 
@@ -151,7 +158,7 @@ class AuthServiceImplTest {
     void appleAuthenticate_knownDevice_returnsSuccessResult() {
         User user = makeUser(TestIds.uuid(4));
         when(oauthService.verifyAppleToken("apple-tok"))
-                .thenReturn(new OAuthUser("sub", "a@icloud.com", "Apple User", "apple"));
+                .thenReturn(new OAuthUser("sub", "a@icloud.com", "Apple User", "apple", NONCE));
         when(userService.loginOrSignupApple(any(OAuthUser.class))).thenReturn(user);
         when(deviceService.isKnownDevice(TestIds.uuid(4), FINGERPRINT)).thenReturn(true);
 
@@ -168,22 +175,32 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void refresh_consumeReturnsNull_throwsUnauthorized() {
-        when(tokenService.consumeRefreshToken("bad")).thenReturn(null);
+    void refresh_invalidToken_throwsUnauthorized() {
         assertThrows(UnauthorizedException.class, () -> service.refresh("bad"));
+        verifyNoInteractions(userService);
     }
 
     @Test
-    void refresh_validToken_atomicallyConsumesAndReturnsNewTokens() {
+    void refresh_reusedToken_auditsAndThrowsUnauthorized() {
+        UUID userId = TestIds.uuid(5);
+        when(tokenService.consumeRefreshToken("stolen")).thenReturn(new TokenService.ConsumeResult(
+                TokenService.ConsumeStatus.REUSED,
+                new TokenService.RefreshTokenPayload(userId, "USER", "u@test.com", "sid-9")));
+
+        assertThrows(UnauthorizedException.class, () -> service.refresh("stolen"));
+
+        verify(audit).log(AuthAuditLogger.Event.REFRESH_REUSE_DETECTED, userId.toString(), "session revoked");
+        verify(tokenService, never()).continueSession(any(), any(), any());
+    }
+
+    @Test
+    void refresh_validToken_continuesTheSameSession() {
         UUID userId = TestIds.uuid(5);
         User user = makeUser(userId);
-        TokenService.RefreshTokenPayload payload =
-                new TokenService.RefreshTokenPayload(userId, "USER", "u@test.com");
-
-        when(tokenService.consumeRefreshToken("old-tok")).thenReturn(payload);
+        when(tokenService.consumeRefreshToken("old-tok")).thenReturn(valid(userId, "sid-5"));
         when(userService.getAccessibleUserByID(userId)).thenReturn(user);
-        when(tokenService.generateRefreshToken(userId, "USER", "u@test.com")).thenReturn("new-refresh");
-        when(tokenService.generateAccessToken(userId, "USER", "u@test.com")).thenReturn("new-access");
+        when(tokenService.continueSession("sid-5", "USER", "u@test.com")).thenReturn("new-refresh");
+        when(tokenService.generateAccessToken(userId, "USER", "u@test.com", "sid-5")).thenReturn("new-access");
         when(tokenService.getAccessTokenExpiresInSeconds()).thenReturn(900L);
 
         AuthService.RefreshResult result = service.refresh("old-tok");
@@ -191,6 +208,7 @@ class AuthServiceImplTest {
         // consumeRefreshToken is the single atomic gating call — no separate revoke
         verify(tokenService).consumeRefreshToken("old-tok");
         verify(tokenService, never()).revokeRefreshToken(any());
+        verify(tokenService, never()).startSession(any(), any(), any(), any());
         assertEquals("new-access", result.accessToken());
         assertEquals("new-refresh", result.refreshToken());
         assertEquals(900L, result.expiresInSeconds());
@@ -200,17 +218,77 @@ class AuthServiceImplTest {
     }
 
     @Test
-    void refresh_blockedUser_throwsForbiddenAfterConsumingToken() {
+    void refresh_sessionRevokedMidway_throwsUnauthorized() {
         UUID userId = TestIds.uuid(5);
-        TokenService.RefreshTokenPayload payload =
-                new TokenService.RefreshTokenPayload(userId, "USER", "u@test.com");
+        when(tokenService.consumeRefreshToken("tok")).thenReturn(valid(userId, "sid-5"));
+        when(userService.getAccessibleUserByID(userId)).thenReturn(makeUser(userId));
+        when(tokenService.continueSession(any(), any(), any())).thenReturn(null);
 
-        when(tokenService.consumeRefreshToken("tok")).thenReturn(payload);
+        assertThrows(UnauthorizedException.class, () -> service.refresh("tok"));
+    }
+
+    @Test
+    void refresh_blockedUser_throwsForbidden_andRevokesTheSession() {
+        UUID userId = TestIds.uuid(5);
+        when(tokenService.consumeRefreshToken("tok")).thenReturn(valid(userId, "sid-5"));
         when(userService.getAccessibleUserByID(userId))
                 .thenThrow(new ForbiddenException("Account suspended"));
 
         assertThrows(ForbiddenException.class, () -> service.refresh("tok"));
         verify(tokenService).consumeRefreshToken("tok");
+        verify(tokenService).revokeSession("sid-5");
+    }
+
+    // ─── OAuth nonce binding ─────────────────────────────────────────────────
+
+    @Test
+    void oauth_missingNonce_isRejectedBeforeSignIn() {
+        when(oauthService.verifyGoogleToken("g-id-token"))
+                .thenReturn(new OAuthUser("sub", "g@test.com", "Google User", "google"));
+
+        assertThrows(OAuthNonceInvalidException.class, () -> service.googleAuthenicate("g-id-token"));
+
+        verify(userService, never()).loginOrSignupGoogle(any());
+        verify(audit).log(AuthAuditLogger.Event.OAUTH_NONCE_REJECTED, "g@test.com", "google");
+    }
+
+    @Test
+    void oauth_nonceIsConsumedForTheTokensProvider() {
+        when(oauthService.verifyMicrosoftToken("ms-tok"))
+                .thenReturn(new OAuthUser("sub", "m@test.com", "MS User", "microsoft", NONCE));
+        when(userService.loginOrSignupMicrosoft(any())).thenReturn(makeUser(TestIds.uuid(3)));
+        when(deviceService.isKnownDevice(any(), any())).thenReturn(true);
+
+        service.microsoftAuthenticate("ms-tok");
+
+        verify(nonceService).consume("microsoft", NONCE);
+    }
+
+    @Test
+    void oauth_nonceFromAnotherProvider_isRejected() {
+        when(nonceService.consume("apple", NONCE)).thenReturn(false);
+        when(oauthService.verifyAppleToken("apple-tok"))
+                .thenReturn(new OAuthUser("sub", "a@icloud.com", "Apple User", "apple", NONCE));
+
+        assertThrows(OAuthNonceInvalidException.class, () -> service.appleAuthenticate("apple-tok"));
+        verify(userService, never()).loginOrSignupApple(any());
+    }
+
+    @Test
+    void login_startsSessionWithClientDetails() {
+        User user = makeUser(TestIds.uuid(1));
+        when(userService.login("u@test.com", "pw")).thenReturn(user);
+        when(deviceService.isKnownDevice(TestIds.uuid(1), FINGERPRINT)).thenReturn(true);
+
+        service.localAuthenicate("u@test.com", "pw");
+
+        verify(tokenService).startSession(TestIds.uuid(1), "USER", "u@test.com",
+                new TokenService.SessionClient(FINGERPRINT, "Mozilla/5.0", "1.2.3.4"));
+    }
+
+    private static TokenService.ConsumeResult valid(UUID userId, String sid) {
+        return new TokenService.ConsumeResult(TokenService.ConsumeStatus.VALID,
+                new TokenService.RefreshTokenPayload(userId, "USER", "u@test.com", sid));
     }
 
     // ─── signup ──────────────────────────────────────────────────────────────

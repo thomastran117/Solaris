@@ -55,6 +55,7 @@ class AuthControllerTest {
     private AuthAuditLogger audit;
     private CaptchaService captchaService;
     private backend.services.intf.auth.TokenService tokenService;
+    private backend.services.intf.auth.OAuthNonceService nonceService;
     private MockMvc mockMvc;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -64,6 +65,7 @@ class AuthControllerTest {
     // Password satisfies @StrongPassword: uppercase, lowercase, digit, special char
     private static final String TEST_PASSWORD = "P@ssword1!";
     private static final String TEST_CAPTCHA  = "test-captcha";
+    private static final long REFRESH_TTL = 1_209_600L;
 
     private static final AuthService.LoginResult LOGIN_RESULT = new AuthService.LoginResult(
             "access-tok", "refresh-tok", "user@test.com", "USER", USER_ID, "FREE");
@@ -81,6 +83,10 @@ class AuthControllerTest {
         audit          = mock(AuthAuditLogger.class);
         captchaService = mock(CaptchaService.class);
         tokenService   = mock(backend.services.intf.auth.TokenService.class);
+        nonceService   = mock(backend.services.intf.auth.OAuthNonceService.class);
+        EnvironmentSetting.Security.Jwt jwtCfg = mock(EnvironmentSetting.Security.Jwt.class);
+        when(security.getJwt()).thenReturn(jwtCfg);
+        when(jwtCfg.getRefreshTokenTtlSeconds()).thenReturn(REFRESH_TTL);
 
         when(env.getSecurity()).thenReturn(security);
         when(security.getCookie()).thenReturn(cookieCfg);
@@ -91,7 +97,7 @@ class AuthControllerTest {
         when(captchaService.verify(anyString(), anyString())).thenReturn(true);
 
         AuthController controller = new AuthController(authService, deviceService,
-                logger, env, rateLimitService, audit, captchaService, tokenService);
+                logger, env, rateLimitService, audit, captchaService, tokenService, nonceService);
 
         // GlobalExceptionHandler converts AppHttpExceptions to proper HTTP status codes
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
@@ -456,6 +462,62 @@ class AuthControllerTest {
 
         mockMvc.perform(delete("/auth/devices/" + deviceId))
                 .andExpect(status().isNotFound());
+    }
+
+    // ─── cookie lifetime ─────────────────────────────────────────────────────
+
+    @Test
+    void loginCookie_maxAgeFollowsRefreshTokenTtl() throws Exception {
+        when(authService.localAuthenicate(anyString(), anyString()))
+                .thenReturn(AuthService.LoginAttemptResult.success(LOGIN_RESULT));
+
+        mockMvc.perform(post("/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginBody("user@test.com")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Set-Cookie", containsString("Max-Age=" + REFRESH_TTL)))
+                .andExpect(header().string("Set-Cookie", containsString("Path=/")))
+                .andExpect(header().string("Set-Cookie", containsString("HttpOnly")));
+    }
+
+    // ─── POST /auth/oauth/nonce ──────────────────────────────────────────────
+
+    @Test
+    void oauthNonce_returnsNonceWithNoStore() throws Exception {
+        when(nonceService.issue("google"))
+                .thenReturn(new backend.services.intf.auth.OAuthNonceService.IssuedNonce("n-1", 600));
+
+        mockMvc.perform(post("/auth/oauth/nonce")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"provider\":\"google\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.nonce").value("n-1"))
+                .andExpect(jsonPath("$.expiresIn").value(600));
+
+        verify(rateLimitService).enforce(eq("auth:oauth-nonce:ip"), anyString(), anyInt(), anyInt());
+    }
+
+    @Test
+    void oauthNonce_unknownProvider_returns400() throws Exception {
+        mockMvc.perform(post("/auth/oauth/nonce")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"provider\":\"facebook\"}"))
+                .andExpect(status().isBadRequest());
+
+        verify(nonceService, never()).issue(anyString());
+    }
+
+    @Test
+    void googleLogin_nonceRejected_returns401WithCode() throws Exception {
+        when(authService.googleAuthenicate("g-token"))
+                .thenThrow(new backend.exceptions.http.OAuthNonceInvalidException());
+
+        mockMvc.perform(post("/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(oauthBody("g-token")))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("OAUTH_NONCE_INVALID"));
     }
 
     // ─── POST /auth/google ───────────────────────────────────────────────────

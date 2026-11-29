@@ -22,12 +22,15 @@ Copy `.env.example` to `.env` for local Docker use. The real `.env` is ignored b
 | `JWT_ACCESS_TTL_SECONDS`                            | Access-token lifetime                            | `900`                                                                  |
 | `JWT_REFRESH_TTL_SECONDS`                           | Refresh-token lifetime                           | `604800`                                                               |
 | `JWT_ISSUER`                                        | Expected token issuer                            | `shopwave-api`                                                         |
+| `JWT_REFRESH_REUSE_GRACE_SECONDS`                   | Window in which a replayed refresh token is a race, not theft | `10`                                                    |
 | `COOKIE_SECURE`, `COOKIE_SAME_SITE`                 | Refresh-cookie policy                            | `false`/`Lax` for local HTTP; application defaults are `true`/`Strict` |
 | `CORS_ALLOWED_ORIGINS`                              | Comma-separated browser origins                  | Local frontend origins                                                 |
 | `REDIS_HOST`, `REDIS_PORT`                          | Redis connection                                 | Compose injects container values                                       |
 | `ES_HOST`, `ES_PORT`, `ES_SCHEME`                   | Elasticsearch connection                         | Compose injects container values                                       |
 | `KAFKA_BOOTSTRAP_SERVERS`                           | Kafka broker list                                | `kafka:9092` in Compose                                                |
 | `OAUTH_VALIDATE_CONFIG_AT_STARTUP`                  | Fail startup when OAuth config is invalid        | `false` locally                                                        |
+
+`CORS_ALLOWED_ORIGINS` must include the public frontend origin even though the browser calls the API through the same-origin Next.js rewrite. The refresh and logout endpoints reject requests whose `Origin` header is not on the list.
 
 `JWT_SECRET` must resolve to enough key material for HS512. The checked-in value only allows the local stack to start and must be replaced in every shared or deployed environment.
 
