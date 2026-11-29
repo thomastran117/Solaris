@@ -200,6 +200,10 @@ class OrderStatusHistoryTest {
         backend.models.core.OrderItem item = new backend.models.core.OrderItem();
         item.setProduct(product);
         item.setFulfillmentStatus(backend.models.enums.FulfillmentStatus.PENDING);
+        item.setProductName("Desk");
+        item.setQuantity(1);
+        item.setUnitPrice(java.math.BigDecimal.TEN);
+        item.setDiscountAmount(java.math.BigDecimal.ZERO);
         order.getItems().add(item);
         when(orderRepository.findByIdAndProductCompanyId(orderId, companyId)).thenReturn(Optional.of(order));
         when(orderRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
