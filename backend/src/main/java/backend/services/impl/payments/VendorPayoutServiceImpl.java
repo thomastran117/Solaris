@@ -103,18 +103,17 @@ public class VendorPayoutServiceImpl implements VendorPayoutService {
     public VendorPayoutResponse triggerManualPayout(UUID vendorId, UUID marketplaceId, UUID operatorUserId) {
         assertOperator(marketplaceId, operatorUserId);
 
+        // Scope the vendor to this marketplace before touching its balance, so an operator
+        // of another marketplace learns nothing (not even whether a balance exists).
+        var vendor = marketplaceVendorRepository.findById(vendorId)
+                .filter(v -> v.getMarketplace().getId().equals(marketplaceId))
+                .orElseThrow(() -> new ResourceNotFoundException("Vendor not found"));
+
         VendorBalance balance = balanceRepository.findByVendorIdForUpdate(vendorId)
                 .orElseThrow(() -> new BadRequestException("Vendor has no balance"));
 
         if (balance.getAvailableCents() <= 0) {
             throw new BadRequestException("No available balance to pay out");
-        }
-
-        var vendor = marketplaceVendorRepository.findById(vendorId)
-                .orElseThrow(() -> new ResourceNotFoundException("Vendor not found"));
-
-        if (!vendor.getMarketplace().getId().equals(marketplaceId)) {
-            throw new ForbiddenException("Vendor does not belong to this marketplace");
         }
 
         if (!vendor.isChargesEnabled() || !vendor.isPayoutsEnabled()) {

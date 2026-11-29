@@ -11,6 +11,7 @@ import backend.dtos.responses.return_.ReturnResponse;
 import backend.dtos.responses.support.TicketResponse;
 import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.ForbiddenException;
+import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.Order;
 import backend.models.core.OrderIssue;
 import backend.models.core.SupportTicket;
@@ -86,14 +87,14 @@ class OrderIssueServiceImplTest {
     }
 
     @Test
-    void openIssue_customerCannotOpenForOtherUsersOrder() {
+    void openIssue_customerCannotOpenForOtherUsersOrder_notFound() {
         User customer = makeUser(TestIds.uuid(1), UserRole.USER);
         User other    = makeUser(TestIds.uuid(2), UserRole.USER);
         Order order   = makeOrder(TestIds.uuid(10), other);
         when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(customer));
         when(orderRepository.findById(TestIds.uuid(10))).thenReturn(Optional.of(order));
 
-        assertThrows(ForbiddenException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> service.openIssue(TestIds.uuid(10), TestIds.uuid(1),
                         new OpenIssueRequest(OrderIssueType.DAMAGED, null, false)));
     }
@@ -236,14 +237,14 @@ class OrderIssueServiceImplTest {
     }
 
     @Test
-    void getIssuesByOrder_customerViewsOtherUserOrder_throwsForbidden() {
+    void getIssuesByOrder_customerViewsOtherUserOrder_throwsNotFound() {
         User viewer = makeUser(TestIds.uuid(3), UserRole.USER);
         User owner  = makeUser(TestIds.uuid(4), UserRole.USER);
         Order order = makeOrder(TestIds.uuid(10), owner);
         when(userRepository.findById(TestIds.uuid(3))).thenReturn(Optional.of(viewer));
         when(orderRepository.findById(TestIds.uuid(10))).thenReturn(Optional.of(order));
 
-        assertThrows(ForbiddenException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> service.getIssuesByOrder(TestIds.uuid(10), TestIds.uuid(3)));
     }
 

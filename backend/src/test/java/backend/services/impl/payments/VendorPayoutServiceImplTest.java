@@ -6,6 +6,7 @@ import backend.dtos.responses.vendor.VendorBalanceResponse;
 import backend.dtos.responses.vendor.VendorPayoutResponse;
 import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.ForbiddenException;
+import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.CommissionRecord;
 import backend.models.core.Company;
 import backend.models.core.MarketplaceProfile;
@@ -158,10 +159,25 @@ class VendorPayoutServiceImplTest {
         VendorBalance balance = balance();
         balance.setAvailableCents(0L);
         when(marketplaceProfileRepository.findByCompanyId(MARKETPLACE_ID)).thenReturn(Optional.of(marketplaceProfile(OWNER_ID)));
+        when(marketplaceVendorRepository.findById(VENDOR_ID)).thenReturn(Optional.of(vendor(OWNER_ID)));
         when(balanceRepository.findByVendorIdForUpdate(VENDOR_ID)).thenReturn(Optional.of(balance));
 
         assertThrows(BadRequestException.class,
                 () -> service.triggerManualPayout(VENDOR_ID, MARKETPLACE_ID, OWNER_ID));
+    }
+
+    @Test
+    void triggerManualPayout_vendorOfAnotherMarketplace_isNotFound_beforeReadingItsBalance() {
+        when(marketplaceProfileRepository.findByCompanyId(MARKETPLACE_ID)).thenReturn(Optional.of(marketplaceProfile(OWNER_ID)));
+        MarketplaceVendor foreign = vendor(OWNER_ID);
+        Company otherMarketplace = new Company();
+        otherMarketplace.setId(UUID.randomUUID());
+        foreign.setMarketplace(otherMarketplace);
+        when(marketplaceVendorRepository.findById(VENDOR_ID)).thenReturn(Optional.of(foreign));
+
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.triggerManualPayout(VENDOR_ID, MARKETPLACE_ID, OWNER_ID));
+        verify(balanceRepository, never()).findByVendorIdForUpdate(any());
     }
 
     @Test

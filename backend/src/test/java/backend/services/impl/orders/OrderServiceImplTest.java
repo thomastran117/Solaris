@@ -1235,6 +1235,58 @@ class OrderServiceImplTest {
     }
 
     @Test
+    void fulfilment_onAMixedVendorOrder_isNotFound_andChangesNothing() {
+        // One vendor of a multi-vendor order must not advance it, or overwrite its
+        // tracking, for the other vendor's items.
+        Order order = mixedCompanyOrder();
+        when(companyAccessService.require(eq(COMPANY_ID), eq(USER_ID), any())).thenReturn(company(COMPANY_ID));
+        when(orderRepository.findByIdAndProductCompanyId(ORDER_ID, COMPANY_ID)).thenReturn(Optional.of(order));
+
+        assertThrows(ResourceNotFoundException.class, () -> service.markAsPacked(COMPANY_ID, ORDER_ID, USER_ID));
+        assertThrows(ResourceNotFoundException.class, () -> service.markAsPickupReady(COMPANY_ID, ORDER_ID, USER_ID));
+        assertThrows(ResourceNotFoundException.class, () -> service.markAsShipped(COMPANY_ID, ORDER_ID, USER_ID,
+                new ShipOrderRequest("TRK-X", "UPS", null, null)));
+        assertThrows(ResourceNotFoundException.class, () -> service.markAsDelivered(COMPANY_ID, ORDER_ID, USER_ID));
+
+        assertEquals(OrderStatus.PAID, order.getStatus());
+        assertNull(order.getTrackingNumber());
+        verify(orderRepository, never()).save(any(Order.class));
+    }
+
+    @Test
+    void markAsShipped_itemIdsOutsideTheOrder_isBadRequest() {
+        Order order = packedDeliveryOrder();
+        when(companyAccessService.require(eq(COMPANY_ID), eq(USER_ID), any())).thenReturn(company(COMPANY_ID));
+        when(orderRepository.findByIdAndProductCompanyId(ORDER_ID, COMPANY_ID)).thenReturn(Optional.of(order));
+
+        assertThrows(BadRequestException.class, () -> service.markAsShipped(COMPANY_ID, ORDER_ID, USER_ID,
+                new ShipOrderRequest("TRK-1", "UPS", null, List.of(TestIds.uuid(999)))));
+        verify(orderRepository, never()).save(any(Order.class));
+    }
+
+    @Test
+    void findExclusiveCompanyOrder_returnsOnlyOrdersWhollyOwnedByTheCompany() {
+        when(orderRepository.findByIdAndProductCompanyId(ORDER_ID, COMPANY_ID))
+                .thenReturn(Optional.of(order()))
+                .thenReturn(Optional.of(mixedCompanyOrder()))
+                .thenReturn(Optional.empty());
+
+        assertEquals(ORDER_ID, service.findExclusiveCompanyOrder(COMPANY_ID, ORDER_ID).getId());
+        assertThrows(ResourceNotFoundException.class, () -> service.findExclusiveCompanyOrder(COMPANY_ID, ORDER_ID));
+        assertThrows(ResourceNotFoundException.class, () -> service.findExclusiveCompanyOrder(COMPANY_ID, ORDER_ID));
+    }
+
+    @Test
+    void initiateReturn_checksMembershipBeforeReadingTheOrder() {
+        when(companyAccessService.require(eq(COMPANY_ID), eq(USER_ID), any()))
+                .thenThrow(new ForbiddenException("You do not have access to this company"));
+
+        assertThrows(ForbiddenException.class, () -> service.initiateReturn(COMPANY_ID, ORDER_ID, USER_ID,
+                new ReturnOrderRequest(null, List.of(), false, false)));
+        verify(orderRepository, never()).findByIdAndProductCompanyId(any(), any());
+    }
+
+    @Test
     void markAsPacked_wrongStatus_throwsConflictOrBadRequest() {
         Order order = cancellableOrder(OrderStatus.SHIPPED);
         when(companyAccessService.require(eq(COMPANY_ID), eq(USER_ID), any())).thenReturn(company(COMPANY_ID));

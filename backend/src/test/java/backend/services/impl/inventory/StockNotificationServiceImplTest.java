@@ -3,7 +3,6 @@ package backend.services.impl.inventory;
 import backend.dtos.requests.inventory.SubscribeBackInStockRequest;
 import backend.dtos.responses.inventory.StockNotificationResponse;
 import backend.events.inventory.StockRestoredEvent;
-import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.Product;
 import backend.models.core.ProductVariant;
@@ -89,10 +88,10 @@ class StockNotificationServiceImplTest {
     }
 
     @Test
-    void cancel_foreignNotificationThrowsForbidden() {
+    void cancel_foreignNotificationThrowsNotFound() {
         when(notificationRepository.findById(NOTIFICATION_ID)).thenReturn(Optional.of(notification(OTHER_USER_ID)));
 
-        assertThrows(ForbiddenException.class, () -> service.cancel(USER_ID, NOTIFICATION_ID));
+        assertThrows(ResourceNotFoundException.class, () -> service.cancel(USER_ID, NOTIFICATION_ID));
     }
 
     @Test

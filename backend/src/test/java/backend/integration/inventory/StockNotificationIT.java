@@ -181,7 +181,7 @@ class StockNotificationIT extends AbstractIntegrationIT {
     }
 
     @Test
-    void cancel_differentUsersNotification_returns403() throws Exception {
+    void cancel_differentUsersNotification_returns404() throws Exception {
         User owner = createActiveUser("cancel-owner@example.com", "Password1!");
         User other = createActiveUser("cancel-other@example.com", "Password1!");
         Product product = createProduct();
@@ -189,7 +189,7 @@ class StockNotificationIT extends AbstractIntegrationIT {
 
         mockMvc.perform(delete(BASE + "/" + notifId)
                         .header("Authorization", bearer(accessTokenFor(other))))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 
     @Test

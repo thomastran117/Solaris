@@ -195,7 +195,7 @@ class SupportTicketIT extends AbstractIntegrationIT {
     }
 
     @Test
-    void getTicket_returns403ForOtherUser() throws Exception {
+    void getTicket_returns404ForOtherUser() throws Exception {
         User owner = createActiveUser("ticket-owner@example.com", "Password1!");
         User other = createActiveUser("ticket-other@example.com", "Password1!");
         UUID ticketId = createTicketViaApi(owner, "Private ticket");
@@ -203,7 +203,7 @@ class SupportTicketIT extends AbstractIntegrationIT {
         mockMvc.perform(get("/support/tickets/{id}", ticketId)
                         .header("Authorization", bearer(accessTokenFor(other)))
                         .header("User-Agent", TEST_USER_AGENT))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -275,7 +275,7 @@ class SupportTicketIT extends AbstractIntegrationIT {
     }
 
     @Test
-    void addMessage_returns403ForUnrelatedUser() throws Exception {
+    void addMessage_returns404ForUnrelatedUser() throws Exception {
         User owner = createActiveUser("ticket-msg-real@example.com", "Password1!");
         User other = createActiveUser("ticket-msg-intruder@example.com", "Password1!");
         UUID ticketId = createTicketViaApi(owner, "Owner ticket");
@@ -287,7 +287,7 @@ class SupportTicketIT extends AbstractIntegrationIT {
                         .header("User-Agent", TEST_USER_AGENT)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(body)))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 
     @Test

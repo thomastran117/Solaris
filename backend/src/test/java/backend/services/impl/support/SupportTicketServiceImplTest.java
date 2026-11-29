@@ -125,14 +125,14 @@ class SupportTicketServiceImplTest {
     }
 
     @Test
-    void getTicket_customerCannotViewOtherCustomersTicket() {
+    void getTicket_customerCannotViewOtherCustomersTicket_notFound() {
         User customer = makeUser(TestIds.uuid(1), UserRole.USER);
         User other    = makeUser(TestIds.uuid(2), UserRole.USER);
         SupportTicket ticket = makeTicket(TestIds.uuid(10), other);
         when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(customer));
         when(ticketRepository.findById(TestIds.uuid(10))).thenReturn(Optional.of(ticket));
 
-        assertThrows(ForbiddenException.class, () -> service.getTicket(TestIds.uuid(10), TestIds.uuid(1)));
+        assertThrows(ResourceNotFoundException.class, () -> service.getTicket(TestIds.uuid(10), TestIds.uuid(1)));
     }
 
     @Test
@@ -255,7 +255,7 @@ class SupportTicketServiceImplTest {
     }
 
     @Test
-    void createTicket_customerLinksOtherUsersOrder_throwsForbidden() {
+    void createTicket_customerLinksOtherUsersOrder_throwsNotFound() {
         User customer = makeUser(TestIds.uuid(1), UserRole.USER);
         User otherUser = makeUser(TestIds.uuid(9), UserRole.USER);
         Order order = makeOrder(TestIds.uuid(99), otherUser); // owned by a different user
@@ -264,7 +264,7 @@ class SupportTicketServiceImplTest {
 
         CreateTicketRequest req = new CreateTicketRequest(
                 "subject", "desc", TicketCategory.ORDER_ISSUE, null, TestIds.uuid(99), null);
-        assertThrows(ForbiddenException.class, () -> service.createTicket(TestIds.uuid(1), req));
+        assertThrows(ResourceNotFoundException.class, () -> service.createTicket(TestIds.uuid(1), req));
     }
 
     @Test
@@ -311,7 +311,7 @@ class SupportTicketServiceImplTest {
     // ─── addMessage — additional paths ────────────────────────────────────────
 
     @Test
-    void addMessage_nonOwnerCustomerForbidden() {
+    void addMessage_nonOwnerCustomer_notFound() {
         User owner  = makeUser(TestIds.uuid(1), UserRole.USER);
         User other  = makeUser(TestIds.uuid(2), UserRole.USER);
         SupportTicket ticket = makeTicket(TestIds.uuid(10), owner);
@@ -319,7 +319,7 @@ class SupportTicketServiceImplTest {
         when(userRepository.findById(TestIds.uuid(2))).thenReturn(Optional.of(other));
         when(ticketRepository.findByIdForUpdate(TestIds.uuid(10))).thenReturn(Optional.of(ticket));
 
-        assertThrows(ForbiddenException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> service.addMessage(TestIds.uuid(10), TestIds.uuid(2), new TicketMessageRequest("hi")));
     }
 

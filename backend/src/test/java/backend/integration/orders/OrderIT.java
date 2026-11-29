@@ -156,6 +156,22 @@ class OrderIT extends AbstractIntegrationIT {
     }
 
     @Test
+    void anotherUsersOrder_shippingRatesAndReorder_return404() throws Exception {
+        User owner = createActiveUser("orders-sub-owner@example.com", "Password1!");
+        User other = createActiveUser("orders-sub-other@example.com", "Password1!");
+        Order order = createOrder(owner, OrderStatus.PAID);
+
+        mockMvc.perform(get("/orders/{id}/shipping-rates", order.getId())
+                        .header("Authorization", bearer(accessTokenFor(other)))
+                        .header("User-Agent", TEST_USER_AGENT))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/orders/{id}/reorder", order.getId())
+                        .header("Authorization", bearer(accessTokenFor(other)))
+                        .header("User-Agent", TEST_USER_AGENT))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
     void getOrder_returns404ForUnknownId() throws Exception {
         User user = createActiveUser("orders-unknown@example.com", "Password1!");
 

@@ -73,6 +73,15 @@ public interface OrderService {
     // -------------------------------------------------------------------------
 
     /** Transitions PAID order to PACKED — marks all PENDING items as PACKED. */
+    /**
+     * Loads an order whose every item belongs to {@code companyId}. Order-level actions
+     * (fulfilment transitions, driver assignment, cancellation) must use this so one
+     * vendor of a mixed-vendor order cannot act on the others' items. Throws 404 when
+     * the order is not the company's or is shared with another company. Does not check
+     * the caller's membership; callers do that first.
+     */
+    backend.models.core.Order findExclusiveCompanyOrder(UUID companyId, UUID orderId);
+
     CompanyOrderResponse markAsPacked(UUID companyId, UUID orderId, UUID ownerId);
 
     /** Transitions PACKED (or PARTIALLY_FULFILLED) order items to SHIPPED; records tracking info. */

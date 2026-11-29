@@ -142,6 +142,14 @@ public class VendorSLAServiceImpl implements VendorSLAService {
         assertOperator(marketplaceId, operatorUserId);
         VendorSLABreach breach = breachRepository.findById(breachId)
                 .orElseThrow(() -> new ResourceNotFoundException("Breach not found"));
+        // A breach belongs to a vendor of exactly one marketplace. An operator of another
+        // marketplace must not be able to resolve it, or learn that the id exists.
+        boolean inThisMarketplace = marketplaceVendorRepository.findById(breach.getVendorId())
+                .map(v -> v.getMarketplace().getId().equals(marketplaceId))
+                .orElse(false);
+        if (!inThisMarketplace) {
+            throw new ResourceNotFoundException("Breach not found");
+        }
         if (breach.getResolvedAt() != null) {
             throw new BadRequestException("Breach is already resolved");
         }

@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -277,10 +278,36 @@ class VendorSLAServiceImplTest {
         // resolvedAt is null — can be resolved
         when(breachRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(breach));
         when(breachRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(marketplaceVendorRepository.findById(TestIds.uuid(7)))
+                .thenReturn(Optional.of(makeVendor(TestIds.uuid(7), TestIds.uuid(20), TestIds.uuid(10))));
 
         VendorSLABreachResponse resp = service.resolveBreach(TestIds.uuid(1), operatorId, TestIds.uuid(20));
 
         assertNotNull(resp.getResolvedAt());
+    }
+
+    @Test
+    void resolveBreach_breachOfAnotherMarketplacesVendor_throwsNotFound() {
+        UUID operatorId = TestIds.uuid(55);
+        User operatorUser = new User();
+        operatorUser.setId(operatorId);
+        Company mpCompany = new Company();
+        mpCompany.setId(TestIds.uuid(20));
+        mpCompany.setOwner(operatorUser);
+        MarketplaceProfile profile = new MarketplaceProfile();
+        profile.setCompany(mpCompany);
+        when(marketplaceProfileRepository.findByCompanyId(TestIds.uuid(20))).thenReturn(Optional.of(profile));
+
+        VendorSLABreach breach = new VendorSLABreach();
+        breach.setVendorId(TestIds.uuid(8));
+        when(breachRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(breach));
+        // Vendor 8 sells on marketplace 21, not on the operator's marketplace 20.
+        when(marketplaceVendorRepository.findById(TestIds.uuid(8)))
+                .thenReturn(Optional.of(makeVendor(TestIds.uuid(8), TestIds.uuid(21), TestIds.uuid(11))));
+
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.resolveBreach(TestIds.uuid(1), operatorId, TestIds.uuid(20)));
+        verify(breachRepository, never()).save(any());
     }
 
     @Test
@@ -296,9 +323,12 @@ class VendorSLAServiceImplTest {
         when(marketplaceProfileRepository.findByCompanyId(TestIds.uuid(20))).thenReturn(Optional.of(profile));
 
         VendorSLABreach breach = new VendorSLABreach();
+        breach.setVendorId(TestIds.uuid(7));
         breach.setResolvedAt(Instant.now()); // already resolved
         breach.setActionTaken(SLABreachAction.WARN);
         when(breachRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(breach));
+        when(marketplaceVendorRepository.findById(TestIds.uuid(7)))
+                .thenReturn(Optional.of(makeVendor(TestIds.uuid(7), TestIds.uuid(20), TestIds.uuid(10))));
 
         assertThrows(BadRequestException.class,
                 () -> service.resolveBreach(TestIds.uuid(1), operatorId, TestIds.uuid(20)));

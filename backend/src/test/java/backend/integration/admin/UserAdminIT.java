@@ -34,6 +34,55 @@ class UserAdminIT extends AbstractIntegrationIT {
     // ── PUT /admin/users/{userId}/role ────────────────────────────────────────
 
     @Test
+    void demotion_revokesTheDemotedUsersSessions_immediately() throws Exception {
+        User admin = createAdmin("ua-revoke-admin@example.com");
+        User demoted = createAdmin("ua-revoke-target@example.com");
+        // The demoted admin is signed in elsewhere with a still-valid access token whose
+        // role claim says ADMIN; @RequireAuth(roles) trusts that claim.
+        backend.services.intf.auth.TokenService.IssuedSession session = tokenService.startSession(
+                demoted.getId(), "ADMIN", demoted.getEmail(),
+                backend.services.intf.auth.TokenService.SessionClient.UNKNOWN);
+        User victim = createActiveUser("ua-revoke-victim@example.com", "Password1!");
+
+        mockMvc.perform(put("/admin/users/" + demoted.getId() + "/role")
+                        .header("Authorization", bearer(accessTokenFor(admin)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(roleBody("USER")))
+                .andExpect(status().isOk());
+
+        // The old ADMIN token no longer works, so it cannot be used to re-promote anyone.
+        mockMvc.perform(put("/admin/users/" + victim.getId() + "/role")
+                        .header("Authorization", bearer(session.accessToken()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(roleBody("ADMIN")))
+                .andExpect(status().isUnauthorized());
+        org.junit.jupiter.api.Assertions.assertEquals(UserRole.USER,
+                userRepository.findById(victim.getId()).orElseThrow().getRole());
+        // Nor can the session be refreshed into a new token with the old claim.
+        org.junit.jupiter.api.Assertions.assertEquals(
+                backend.services.intf.auth.TokenService.ConsumeStatus.INVALID,
+                tokenService.consumeRefreshToken(session.refreshToken()).status());
+    }
+
+    @Test
+    void sameRole_keepsTheUsersSessions() throws Exception {
+        User admin = createAdmin("ua-keep-admin@example.com");
+        User target = createActiveUser("ua-keep-target@example.com", "Password1!");
+        backend.services.intf.auth.TokenService.IssuedSession session = tokenService.startSession(
+                target.getId(), "USER", target.getEmail(),
+                backend.services.intf.auth.TokenService.SessionClient.UNKNOWN);
+
+        mockMvc.perform(put("/admin/users/" + target.getId() + "/role")
+                        .header("Authorization", bearer(accessTokenFor(admin)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(roleBody("USER")))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/auth/hello").header("Authorization", bearer(session.accessToken())))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void updateRole_toModerator_returns200() throws Exception {
         User admin = createAdmin("ua-admin@example.com");
         User target = createActiveUser("ua-target-mod@example.com", "Password1!");

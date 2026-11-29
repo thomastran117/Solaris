@@ -2,6 +2,7 @@ package backend.services.impl.orders;
 
 import backend.events.order.DeliveryLocationEvent;
 import backend.events.order.SseStatusUpdateEvent;
+import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.exceptions.http.ServiceUnavaliableException;
@@ -146,13 +147,17 @@ public class DeliveryServiceImpl implements DeliveryService {
     public void assignDriver(UUID companyId, UUID orderId, UUID driverUserId, UUID ownerId) {
         companyAccessService.require(companyId, ownerId, CompanyCapability.FULFILL_ORDERS);
 
-        // Verify the driver user actually exists before assigning.
-        if (!userRepository.existsById(driverUserId)) {
-            throw new ResourceNotFoundException("Driver user not found: " + driverUserId);
+        // A driver gets live-location and status rights over the order, so only an active
+        // member of this company who can fulfil orders may be assigned. Any other user id
+        // (another company's staff, a customer, or no one) is reported identically.
+        boolean eligibleDriver = companyAccessService.resolveRole(companyId, driverUserId)
+                .map(role -> companyAccessService.roleHas(role, CompanyCapability.FULFILL_ORDERS))
+                .orElse(false);
+        if (!eligibleDriver) {
+            throw new BadRequestException("Driver must be an active member of this company");
         }
 
-        Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
-                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        Order order = orderService.findExclusiveCompanyOrder(companyId, orderId);
 
         order.setAssignedDriverId(driverUserId);
         orderRepository.save(order);

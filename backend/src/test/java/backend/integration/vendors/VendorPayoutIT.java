@@ -332,6 +332,26 @@ class VendorPayoutIT extends AbstractIntegrationIT {
     }
 
     @Test
+    void triggerManualPayout_vendorOfAnotherMarketplace_returns404_withoutRevealingItsBalance() throws Exception {
+        User operatorA = createActiveUser("vp-cross-op-a@example.com", "Password1!");
+        User operatorB = createActiveUser("vp-cross-op-b@example.com", "Password1!");
+        User vendorOwner = createActiveUser("vp-cross-vendor@example.com", "Password1!");
+        Company marketplaceA = createMarketplace(operatorA);
+        Company marketplaceB = createMarketplace(operatorB);
+        MarketplaceVendor withBalance = createPayoutsEnabledVendor(marketplaceB, createVendorCompany(vendorOwner));
+        createBalance(withBalance.getId(), 1000L);
+        MarketplaceVendor withoutBalance = createPayoutsEnabledVendor(marketplaceB, createVendorCompany(vendorOwner));
+
+        // Same answer whether or not B's vendor has money: A learns nothing.
+        for (MarketplaceVendor vendorOfB : java.util.List.of(withBalance, withoutBalance)) {
+            mockMvc.perform(post("/marketplaces/" + marketplaceA.getId() + "/payouts/run?vendorId=" + vendorOfB.getId())
+                            .header("Authorization", bearer(accessTokenFor(operatorA))))
+                    .andExpect(status().isNotFound());
+        }
+        assertEquals(0, vendorPayoutRepository.count(), "no payout may be created for another marketplace's vendor");
+    }
+
+    @Test
     void triggerManualPayout_noBalance_returns400() throws Exception {
         User vendorOwner = createActiveUser("vp-trig-nobals@example.com", "Password1!");
         User operator = createActiveUser("vp-trig-op2@example.com", "Password1!");

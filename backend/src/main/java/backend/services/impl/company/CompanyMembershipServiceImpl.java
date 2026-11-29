@@ -140,7 +140,7 @@ public class CompanyMembershipServiceImpl implements CompanyMembershipService {
         CompanyMembership membership = membershipRepository.findById(membershipId)
                 .orElseThrow(() -> new ResourceNotFoundException("Team member not found with id: " + membershipId));
 
-        if (membership.getCompany().getId() != companyId) {
+        if (!membership.getCompany().getId().equals(companyId)) {
             throw new ResourceNotFoundException("Team member not found with id: " + membershipId);
         }
         if (membership.getRole() == CompanyRole.OWNER) {
@@ -167,7 +167,7 @@ public class CompanyMembershipServiceImpl implements CompanyMembershipService {
         CompanyMembership membership = membershipRepository.findById(membershipId)
                 .orElseThrow(() -> new ResourceNotFoundException("Team member not found with id: " + membershipId));
 
-        if (membership.getCompany().getId() != companyId) {
+        if (!membership.getCompany().getId().equals(companyId)) {
             throw new ResourceNotFoundException("Team member not found with id: " + membershipId);
         }
         if (membership.getRole() == CompanyRole.OWNER) {
