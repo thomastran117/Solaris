@@ -55,9 +55,19 @@ class AccountRecoveryServiceImplTest {
         User u = new User();
         u.setId(USER_ID);
         u.setEmail("sam@example.test");
+        u.setPassword("$2a$10$original-hash");
         u.setStatus(status);
         when(userService.findByEmail("sam@example.test")).thenReturn(Optional.of(u));
+        when(userService.getUserByID(USER_ID)).thenReturn(u);
         return u;
+    }
+
+    private String requestLink() {
+        clearInvocations(emailService);
+        service.requestPasswordReset("sam@example.test");
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        verify(emailService).sendPasswordResetEmail(eq("sam@example.test"), token.capture(), anyLong());
+        return token.getValue();
     }
 
     // ─── resendVerification ──────────────────────────────────────────────────
@@ -87,7 +97,8 @@ class AccountRecoveryServiceImplTest {
 
         ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
         verify(emailService).sendPasswordResetEmail(eq("sam@example.test"), token.capture(), eq(30L));
-        assertEquals(USER_ID.toString(), oneTimeTokens.consume(OneTimeTokenService.PASSWORD_RESET, token.getValue()));
+        service.resetPassword(token.getValue(), "N3w-pass!");
+        verify(userService).resetPassword(USER_ID, "N3w-pass!");
     }
 
     @Test
@@ -108,7 +119,8 @@ class AccountRecoveryServiceImplTest {
 
     @Test
     void resetPassword_withAValidLink_setsThePassword_once() {
-        String token = oneTimeTokens.issue(OneTimeTokenService.PASSWORD_RESET, USER_ID.toString(), 1800);
+        user(UserStatus.ACTIVE);
+        String token = requestLink();
 
         service.resetPassword(token, "N3w-pass!");
 
@@ -117,8 +129,40 @@ class AccountRecoveryServiceImplTest {
     }
 
     @Test
+    void anOlderLink_stopsWorking_onceThePasswordHasChanged() {
+        User sam = user(UserStatus.ACTIVE);
+        String first = requestLink();
+        String second = requestLink();
+
+        service.resetPassword(second, "N3w-pass!");
+        sam.setPassword("$2a$10$new-hash"); // what userService.resetPassword persisted
+
+        assertThrows(TokenInvalidException.class, () -> service.resetPassword(first, "Attacker-1!"));
+        verify(userService, never()).resetPassword(USER_ID, "Attacker-1!");
+    }
+
+    @Test
+    void aLinkIssuedForAProviderOnlyAccount_isInvalidAfterAPasswordIsSet() {
+        User sam = user(UserStatus.ACTIVE);
+        sam.setPassword(null);
+        String link = requestLink();
+        sam.setPassword("$2a$10$set-elsewhere");
+
+        assertThrows(TokenInvalidException.class, () -> service.resetPassword(link, "N3w-pass!"));
+    }
+
+    @Test
+    void aLinkWithAnOldStyleSubject_isInvalid() {
+        String legacy = oneTimeTokens.issue(OneTimeTokenService.PASSWORD_RESET, USER_ID.toString(), 1800);
+        assertThrows(TokenInvalidException.class, () -> service.resetPassword(legacy, "N3w-pass!"));
+    }
+
+    @Test
     void resetPassword_withAVerificationToken_isInvalid() {
-        String token = oneTimeTokens.issue(OneTimeTokenService.EMAIL_VERIFICATION, USER_ID.toString(), 1800);
+        user(UserStatus.ACTIVE);
+        String token = oneTimeTokens.issue(OneTimeTokenService.EMAIL_VERIFICATION,
+                USER_ID + AccountRecoveryServiceImpl.SUBJECT_SEPARATOR
+                        + AccountRecoveryServiceImpl.credentialStamp(userService.getUserByID(USER_ID)), 1800);
 
         assertThrows(TokenInvalidException.class, () -> service.resetPassword(token, "N3w-pass!"));
         verify(userService, never()).resetPassword(any(), any());

@@ -107,7 +107,7 @@ A failed redemption tells the user why:
 | `TOKEN_USED` | Already redeemed. |
 | `TOKEN_INVALID` | Never issued, mistyped, or meant for another purpose. |
 
-All three return `400`. Reset emails put the token in the URL fragment (`/reset-password#token=…`), so it never reaches a server log.
+All three return `400`. Reset emails put the token in the URL fragment (`/reset-password#token=…`), so it never reaches a server log. A reset link is bound to the password it was issued against: once the password changes (by any reset link or a signed-in change), every other outstanding reset link returns `TOKEN_INVALID`.
 
 **Account status errors.** These are only returned after the password has been verified, so they reveal nothing to someone without it:
 

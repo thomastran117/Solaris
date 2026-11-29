@@ -105,7 +105,7 @@ Target: `(merchant)/layout.tsx` uses the same `RequireAuth` guard, sets `noindex
 | 39 | `/admin/collections/:id/products` | `AdminCollectionProductsPage.tsx` | `collections/[id]/products/page.tsx` | Not in the sidebar; reached from Collections |
 | 40 | `/admin/team` | `AdminTeamPage.tsx` | `team/page.tsx` | `MANAGE_COMPANY` (Settings → Team); the page checks capabilities |
 | 41 | `/admin/bulk-import` | `AdminBulkImportPage.tsx` | `bulk-import/page.tsx` | `MANAGE_PRODUCTS` or `MANAGE_INVENTORY` (Catalog → Bulk import) |
-| 42 | `/admin/reports` | `AdminReportsPage.tsx` | `reports/page.tsx` | `READ_ANALYTICS` (Insights → Reports) |
+| 42 | `/admin/reports` | `AdminReportsPage.tsx` | `reports/page.tsx` | `ADMIN` role (Platform → Reports): moderation of user-submitted reports, served by the admin-only `/admin/reports` API |
 | 43 | `/admin/loyalty` | `AdminLoyaltyPage.tsx` | `loyalty/page.tsx` | `MANAGE_PROMOTIONS` (Growth → Loyalty); the page checks role |
 | 44 | `/admin/feedback` | `AdminFeedbackPage.tsx` | `feedback/page.tsx` | Platform role `ADMIN` (Platform → Feedback) |
 | 45 | `/admin/announcements` | `AdminAnnouncementsPage.tsx` | `announcements/page.tsx` | `MANAGE_PRODUCTS` or `READ_PRODUCTS` (Growth → Announcements) |

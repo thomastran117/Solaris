@@ -10,6 +10,7 @@ import backend.services.intf.auth.EmailVerificationService;
 import backend.services.intf.auth.OneTimeTokenService;
 import backend.services.intf.auth.UserService;
 import backend.services.intf.support.EmailService;
+import backend.utilities.TokenHashing;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
@@ -17,6 +18,9 @@ import java.util.UUID;
 
 @Service
 public class AccountRecoveryServiceImpl implements AccountRecoveryService {
+
+    /** Reset-link subject: "{userId}|{credentialStamp}". */
+    static final String SUBJECT_SEPARATOR = "|";
 
     private final UserService userService;
     private final EmailVerificationService emailVerificationService;
@@ -59,7 +63,8 @@ public class AccountRecoveryServiceImpl implements AccountRecoveryService {
         if (status != UserStatus.ACTIVE && status != UserStatus.INACTIVE) return;
 
         long ttl = env.getEmail().getPasswordResetTokenTtlSeconds();
-        String token = oneTimeTokens.issue(OneTimeTokenService.PASSWORD_RESET, user.get().getId().toString(), ttl);
+        String subject = user.get().getId() + SUBJECT_SEPARATOR + credentialStamp(user.get());
+        String token = oneTimeTokens.issue(OneTimeTokenService.PASSWORD_RESET, subject, ttl);
         emailService.sendPasswordResetEmail(user.get().getEmail(), token, Math.max(1, ttl / 60));
         audit.log(AuthAuditLogger.Event.PASSWORD_RESET_REQUESTED, user.get().getId().toString(), null);
     }
@@ -67,12 +72,32 @@ public class AccountRecoveryServiceImpl implements AccountRecoveryService {
     @Override
     public void resetPassword(String token, String newPassword) {
         String subject = oneTimeTokens.consume(OneTimeTokenService.PASSWORD_RESET, token);
+        int sep = subject.indexOf(SUBJECT_SEPARATOR);
+        if (sep <= 0) throw new TokenInvalidException();
         UUID userId;
         try {
-            userId = UUID.fromString(subject);
+            userId = UUID.fromString(subject.substring(0, sep));
         } catch (IllegalArgumentException e) {
             throw new TokenInvalidException();
         }
+        // The link is bound to the password it was issued against. Once the password has
+        // changed (through this or any other reset link, or a signed-in change), every
+        // other outstanding link stops working, so an older link can't take the account
+        // back from its owner.
+        User user = userService.getUserByID(userId);
+        if (!subject.substring(sep + 1).equals(credentialStamp(user))) {
+            throw new TokenInvalidException();
+        }
         userService.resetPassword(userId, newPassword);
+    }
+
+    /**
+     * A short fingerprint of the current credential. bcrypt hashes are salted, so any
+     * password change (even to the same password) produces a new stamp. Accounts without a
+     * password (provider sign-in only) share a fixed stamp until one is set.
+     */
+    static String credentialStamp(User user) {
+        String credential = user.getPassword() != null ? user.getPassword() : "no-password";
+        return TokenHashing.sha256("credential:" + credential).substring(0, 22);
     }
 }

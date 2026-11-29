@@ -151,6 +151,58 @@ class AuthAccountRecoveryIT extends AbstractIntegrationIT {
     }
 
     @Test
+    void reset_invalidatesEveryOtherOutstandingLink() throws Exception {
+        createActiveUser("reset-two@example.com", PASSWORD);
+        String older = requestResetAndCaptureToken("reset-two@example.com");
+        String newer = requestResetAndCaptureToken("reset-two@example.com");
+
+        mockMvc.perform(post("/auth/password/reset").contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("token", newer, "password", NEW_PASSWORD))))
+                .andExpect(status().isOk());
+
+        // Someone holding the older link can't take the account back.
+        mockMvc.perform(post("/auth/password/reset").contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("token", older, "password", "Att4cker-pass!"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+        assertTrue(passwordEncoder.matches(NEW_PASSWORD,
+                userRepository.findByEmail("reset-two@example.com").orElseThrow().getPassword()));
+    }
+
+    @Test
+    void changingThePassword_invalidatesOutstandingResetLinks() throws Exception {
+        User user = createActiveUser("reset-then-change@example.com", PASSWORD);
+        String link = requestResetAndCaptureToken("reset-then-change@example.com");
+
+        mockMvc.perform(post("/auth/password/change").header("Authorization", bearer(accessTokenFor(user)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("currentPassword", PASSWORD, "newPassword", NEW_PASSWORD))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/auth/password/reset").contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("token", link, "password", "Att4cker-pass!"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("TOKEN_INVALID"));
+    }
+
+    @Test
+    void changePassword_alsoRevokesLegacyTokensWithoutASession() throws Exception {
+        User user = createActiveUser("change-legacy@example.com", PASSWORD);
+        IssuedSession here = tokenService.startSession(user.getId(), "USER", user.getEmail(), SessionClient.UNKNOWN);
+        String legacy = accessTokenFor(user); // no sid claim
+
+        mockMvc.perform(post("/auth/password/change").header("Authorization", bearer(here.accessToken()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("currentPassword", PASSWORD, "newPassword", NEW_PASSWORD))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/auth/hello").header("Authorization", bearer(legacy)))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/auth/hello").header("Authorization", bearer(here.accessToken())))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void reset_withAWeakPassword_isRejected_andKeepsTheLink() throws Exception {
         createActiveUser("reset-weak@example.com", PASSWORD);
         String token = requestResetAndCaptureToken("reset-weak@example.com");

@@ -288,7 +288,7 @@ public class TokenServiceImpl implements TokenService {
         String sid = cache.getAndDelete(REFRESH_TOKEN_PREFIX + hash);
         if (sid != null) {
             StoredSession session = readSession(sid);
-            RefreshTokenPayload payload = session != null ? toPayload(sid, session) : null;
+            RefreshTokenPayload payload = session != null && !isRevoked(sid) ? toPayload(sid, session) : null;
             if (payload == null) {
                 // The session was revoked between issuing this token and now.
                 return ConsumeResult.INVALID;
@@ -326,7 +326,7 @@ public class TokenServiceImpl implements TokenService {
     @Override
     public String continueSession(String sid, String role, String email) {
         StoredSession current = readSession(sid);
-        if (current == null) return null;
+        if (current == null || isRevoked(sid)) return null;
 
         String refreshToken = randomToken(REFRESH_TOKEN_BYTES);
         StoredSession next = new StoredSession(
@@ -334,7 +334,22 @@ public class TokenServiceImpl implements TokenService {
                 current.deviceFingerprint(), current.userAgent(), current.ip(),
                 current.createdAt(), clock.millis(), TokenHashing.sha256(refreshToken));
         writeSession(sid, next, refreshToken);
+
+        // A concurrent revokeSession (e.g. reuse detected on an older token) may have run
+        // between the read above and the write. It sets the revoked marker before deleting
+        // anything, so either it sees and deletes what we just wrote, or we see its marker
+        // here and undo the write. The session can never be resurrected.
+        if (isRevoked(sid)) {
+            cache.delete(REFRESH_TOKEN_PREFIX + next.tokenHash());
+            cache.delete(REFRESH_SESSION_PREFIX + sid);
+            cache.setRemove(REFRESH_USER_SET_PREFIX + current.userId(), sid);
+            return null;
+        }
         return refreshToken;
+    }
+
+    private boolean isRevoked(String sid) {
+        return cache.exists(SESSION_REVOKED_PREFIX + sid);
     }
 
     @Override
@@ -349,6 +364,11 @@ public class TokenServiceImpl implements TokenService {
     @Override
     public void revokeSession(String sid) {
         if (sid == null || sid.isBlank()) return;
+        // Marker first: a continueSession racing with this revocation re-checks it after
+        // writing, so it cannot leave a recreated session behind. The marker also makes
+        // access tokens minted for the sid stop working immediately rather than at expiry.
+        // It outlives the refresh TTL so no stray record of this sid can ever refresh again.
+        cache.set(SESSION_REVOKED_PREFIX + sid, "1", Math.max(accessTtlSeconds(), refreshTtlSeconds()));
         String raw = cache.getAndDelete(REFRESH_SESSION_PREFIX + sid);
         StoredSession session = parseSession(raw);
         if (session != null) {
@@ -357,9 +377,6 @@ public class TokenServiceImpl implements TokenService {
             }
             cache.setRemove(REFRESH_USER_SET_PREFIX + session.userId(), sid);
         }
-        // Mark the sid revoked even when the session record is gone, so access tokens
-        // minted for it stop working immediately rather than at expiry.
-        cache.set(SESSION_REVOKED_PREFIX + sid, "1", accessTtlSeconds());
     }
 
     @Override
@@ -372,9 +389,12 @@ public class TokenServiceImpl implements TokenService {
         }
         if (exceptSid == null) {
             cache.delete(REFRESH_USER_SET_PREFIX + userId);
-            cache.set(USER_NOT_BEFORE_PREFIX + userId,
-                    Long.toString(clock.millis() / 1000), accessTtlSeconds());
         }
+        // Always reject sid-less (legacy) access tokens issued so far, including when the
+        // caller's session is kept: tokens that carry a sid are exempt from the watermark,
+        // so the kept session's tokens keep working.
+        cache.set(USER_NOT_BEFORE_PREFIX + userId,
+                Long.toString(clock.millis() / 1000), accessTtlSeconds());
     }
 
     @Override

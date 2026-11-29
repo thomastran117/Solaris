@@ -136,6 +136,23 @@ describe("canAccessAdminPath", () => {
     expect(canAccessAdminPath("/admin/disputes", shopper)).toBe(false);
   });
 
+  it("treats report moderation as an admin-only platform tool", () => {
+    // Regression: it was gated by READ_ANALYTICS, which locked admins without a
+    // company out of /admin/reports and showed it to company analysts.
+    const admin = { companyId: null, role: "ADMIN", capabilities: [] };
+    expect(canAccessAdminPath("/admin/reports", admin)).toBe(true);
+    expect(
+      canAccessAdminPath("/admin/reports", member(["READ_ANALYTICS"]))
+    ).toBe(false);
+    expect(
+      canAccessAdminPath("/admin/reports", {
+        companyId: null,
+        role: "SUPPORT",
+        capabilities: [],
+      })
+    ).toBe(false);
+  });
+
   it("lets staff reach platform tools but not company pages", () => {
     const support = { companyId: null, role: "SUPPORT", capabilities: [] };
     expect(canAccessAdminPath("/admin/disputes", support)).toBe(true);
