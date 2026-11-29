@@ -41,6 +41,9 @@ For implemented capabilities, use the [domain guide](domain-guide.md).
 
 - Evaluate a dedicated recommendation compute service only when scale and model requirements justify a new deployable system.
 - Introduce generated OpenAPI documentation if external API consumers become a primary audience.
+- Add account UI for the existing multi-factor authentication API (`/mfa`: TOTP with backup codes, email and SMS codes), including a sign-in challenge step.
+- Offer self-service account deletion or deactivation, and an admin endpoint to suspend accounts. Suspension would revoke sessions through `TokenService.revokeAllSessions`.
+- Stop accepting `?token=` on `/auth/verify` and `/auth/verify-device` once every pre-fragment email link has expired.
 - Add a full Content-Security-Policy for the frontend (today only `frame-ancestors 'none'`), accounting for reCAPTCHA, Stripe, and provider sign-in scripts.
 - Offer Sign in with Apple in the browser. The backend endpoint and nonce check exist. The web flow needs Apple's `form_post` response mode and an Apple developer configuration.
 - Add production deployment, backup, restore, observability, and release runbooks once the target platform is selected.

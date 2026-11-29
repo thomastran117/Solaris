@@ -19,13 +19,36 @@ import {
   withNext,
 } from "../hooks/useCompleteSignIn";
 import { OAuthButtons } from "../components/auth/OAuthButtons";
-import { apiErrorMessage, apiErrorStatus } from "../lib/apiError";
+import {
+  apiErrorCode,
+  apiErrorMessage,
+  apiErrorRetryAfter,
+  apiErrorStatus,
+  retryAfterPhrase,
+} from "../lib/apiError";
+import { ResendVerification } from "../components/auth/ResendVerification";
 import { loginSchema, type LoginValues } from "../schemas/auth";
 import { useAppSelector } from "../stores/hooks";
 
-function loginErrorMessage(error: unknown): string {
+/**
+ * What to tell the user about a failed sign-in. Account-status codes are only sent
+ * after the password matched, so naming them reveals nothing to someone without it;
+ * a plain 401 keeps the same wording whether or not the account exists.
+ */
+export function loginErrorMessage(error: unknown): string {
+  switch (apiErrorCode(error)) {
+    case "ACCOUNT_PENDING_VERIFICATION":
+      return "Verify your email address before signing in. We can send you a new link.";
+    case "ACCOUNT_SUSPENDED":
+      return "This account has been suspended. Contact support for help.";
+    case "ACCOUNT_DELETED":
+      return "This account has been deleted.";
+    case "ACCOUNT_LOCKED": {
+      const retry = apiErrorRetryAfter(error);
+      return `Too many failed sign-in attempts. Try again ${retry ? retryAfterPhrase(retry) : "later"}, or reset your password.`;
+    }
+  }
   const status = apiErrorStatus(error);
-  // Same wording for both so the form never reveals whether an account exists.
   if (status === 401 || status === 403) return "Invalid email or password.";
   return apiErrorMessage(error, "Something went wrong. Please try again.");
 }
@@ -36,6 +59,8 @@ export default function LoginPage() {
   const completeSignIn = useCompleteSignIn();
   const captcha = useCaptcha();
   const [formError, setFormError] = useState<string | null>(null);
+  // Email of an account that signed in correctly but isn't verified yet.
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [deviceCheck, setDeviceCheck] = useState(false);
   const [oauthPending, setOauthPending] = useState(false);
 
@@ -61,6 +86,7 @@ export default function LoginPage() {
 
   const onSubmit = handleSubmit(async (values) => {
     setFormError(null);
+    setPendingEmail(null);
     setDeviceCheck(false);
     try {
       const token = await captcha.getToken();
@@ -72,6 +98,9 @@ export default function LoginPage() {
       await completeSignIn(res.data);
     } catch (error) {
       setFormError(loginErrorMessage(error));
+      if (apiErrorCode(error) === "ACCOUNT_PENDING_VERIFICATION") {
+        setPendingEmail(values.email);
+      }
     }
   });
 
@@ -124,6 +153,14 @@ export default function LoginPage() {
             {...register("password")}
           />
         </Field>
+        <div className="-mt-2 flex justify-end">
+          <Link
+            href="/forgot-password"
+            className="text-sm font-medium text-link underline-offset-4 hover:underline"
+          >
+            Forgot password?
+          </Link>
+        </div>
 
         {captcha.widget}
 
@@ -136,6 +173,12 @@ export default function LoginPage() {
           Sign in
         </Button>
       </form>
+
+      {pendingEmail && (
+        <div className="mt-4">
+          <ResendVerification email={pendingEmail} />
+        </div>
+      )}
 
       <OAuthButtons
         mode="signin"

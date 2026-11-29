@@ -8,6 +8,7 @@ import {
   Newspaper,
   Package,
   Settings,
+  ShieldCheck,
   Star,
   type LucideIcon,
 } from "lucide-react";
@@ -30,4 +31,5 @@ export const ACCOUNT_LINKS: readonly AccountLink[] = [
   { href: "/gift-cards", label: "Gift cards", icon: Gift },
   { href: "/feedback", label: "My feedback", icon: MessageSquare },
   { href: "/account", label: "Account settings", icon: Settings },
+  { href: "/account/security", label: "Security", icon: ShieldCheck },
 ];

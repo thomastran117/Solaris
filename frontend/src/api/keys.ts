@@ -9,6 +9,14 @@
 import { catalogKeyParts, type CatalogUrlParams } from "../lib/catalogParams";
 import type { SavedListType } from "../types/savedList";
 
+/** Signed-in account settings. All start with "account" so sign-out wipes them together. */
+export const accountKeys = {
+  profile: () => ["account", "profile"] as const,
+  sessions: () => ["account", "sessions"] as const,
+  devices: () => ["account", "devices"] as const,
+  preferences: () => ["account", "preferences"] as const,
+};
+
 export const homeKeys = {
   featuredCollections: (mp: string | null) =>
     ["home", "featured-collections", mp] as const,

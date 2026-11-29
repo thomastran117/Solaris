@@ -166,6 +166,13 @@ The Python Playwright suite in `playwright/tests/` runs against a built frontend
 - **`test_theme.py`.** The `dark` class is set before hydration from the system preference, a stored choice overrides it, the toggle persists across reloads, account and seller routes respect the visitor's choice, and pages hydrate without console errors in both themes.
 - **`test_cart_checkout.py`.** Add to cart opens the drawer and persists across reloads, `/checkout` requires a session, and placing an order sends an `Idempotency-Key` and the expected body, then shows the payment step ("Payments aren't configured" without a Stripe key).
 - **`test_signup.py`.** Signup sends the `captcha` field and shows the inbox step, the login page carries `?next=` to signup, and the `/verify-email` and `/verify-device` links handle valid and spent tokens.
+- **`test_account_recovery.py`.** It covers:
+  - forgot password from the login page
+  - a reset link that works once, with its token scrubbed from the URL
+  - expired links leading back to a new request
+  - `no-referrer` on `/reset-password`
+  - signing out a session from `/account/security`
+  - a wrong current password shown on its field
 - **`test_admin_access.py`.** A shopper is refused the seller workspace and staff tools, even on direct navigation. The fixture company owner reaches capability-gated pages but not admin-only platform tools.
 - **`test_session_lifecycle.py`.** It covers:
   - the refresh sends `X-Requested-With` and rotates the cookie
@@ -181,7 +188,15 @@ The storefront and auth tests expect the frontend to talk to `playwright/stub_ap
 - `refreshToken=other` is Olive, a second shopper, for user-switch tests. Password login as `olive@example.test` signs her in.
 - `refreshToken=vendor` is the owner of the fixture company with every capability, for exercising the seller workspace.
 
-Like the backend, the stub rotates refresh cookies. The fixture values always work, but every refresh replaces them with a rotated value that works exactly once. It also requires `X-Requested-With: XMLHttpRequest` on `/auth/refresh` and `/auth/logout`. The `Frontend Smoke Tests` CI job runs exactly this setup. To reproduce it locally from the repository root:
+Like the backend, the stub rotates refresh cookies. The fixture values always work, but every refresh replaces them with a rotated value that works exactly once. It also requires `X-Requested-With: XMLHttpRequest` on `/auth/refresh` and `/auth/logout`.
+
+Error envelopes follow the backend: a generic `message`, a stable `error.code`, and the specific text in `error.details.detail`. One-time link tokens behave as follows:
+- `good` works, and a reset link works once.
+- `old` is `TOKEN_EXPIRED`.
+- `used` is `TOKEN_USED`.
+- Anything else is `TOKEN_INVALID`.
+
+The stub resets its state only on restart, so restart it before rerunning the suite. The `Frontend Smoke Tests` CI job runs exactly this setup. To reproduce it locally from the repository root:
 
 ```powershell
 python playwright/stub_api.py 8090          # in its own terminal
