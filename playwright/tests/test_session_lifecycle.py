@@ -101,21 +101,50 @@ async def test_next_user_never_sees_the_previous_users_data(context, page, base_
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_signing_in_as_someone_else_in_another_tab_switches_this_tab(context, page, base_url):
+async def test_a_signed_out_tab_picks_up_the_next_sign_in_without_the_previous_users_data(context, page, base_url):
     await _seed(context, base_url)
     await page.goto(f"{base_url}/account")
     await expect(page.get_by_text("Sam Shopper")).to_be_visible()
 
     other = await context.new_page()
-    await other.goto(f"{base_url}/login")
+    await other.goto(f"{base_url}/account")
+    await expect(other.get_by_text("Sam Shopper")).to_be_visible()
+    await _sign_out(other)
+    # Sam's first tab follows the sign-out and waits on the login page.
+    await page.wait_for_url(f"{base_url}/login?next=%2Faccount")
+
+    await other.wait_for_url(LOGIN_URL)
     await other.locator("input[name=email]").fill("olive@example.test")
     await other.locator("input[name=password]").fill("correct horse battery")
     await other.locator("form button[type=submit]").first.click()
-    await other.wait_for_url(f"{base_url}/")
 
+    # The waiting tab adopts Olive's session and returns to /account as Olive.
+    await page.wait_for_url(f"{base_url}/account")
     await expect(page.get_by_text("Olive Other")).to_be_visible()
     await expect(page.get_by_text("Sam Shopper")).to_have_count(0)
     await other.close()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_switching_user_in_place_wipes_the_previous_users_data(context, page, base_url):
+    await _seed(context, base_url)
+    await page.goto(f"{base_url}/account")
+    await expect(page.get_by_text("Sam Shopper")).to_be_visible()
+
+    # Olive signs in elsewhere (the browser context shares the cookie jar), and that
+    # tab announces it. The page stays mounted, so stale data would remain on screen.
+    response = await context.request.post(
+        f"{base_url}/api/auth/login",
+        data={"email": "olive@example.test", "password": "x", "captcha": ""},
+    )
+    assert response.ok
+    await page.evaluate(
+        """() => new BroadcastChannel("shopwave-auth")
+            .postMessage({ type: "signed-in", userId: "u2" })"""
+    )
+
+    await expect(page.get_by_text("Olive Other")).to_be_visible()
+    await expect(page.get_by_text("Sam Shopper")).to_have_count(0)
 
 
 @pytest.mark.asyncio(loop_scope="session")
