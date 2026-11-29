@@ -13,6 +13,9 @@ vi.mock("../../api", () => ({ default: { get, post, delete: del } }));
 const AccountSecurityPage = (await import("../AccountSecurityPage")).default;
 
 const NOW = new Date().toISOString();
+// The first data render can lag behind the 1 s findBy default when the whole suite
+// runs in parallel.
+const LOAD_TIMEOUT = { timeout: 5000 };
 const SESSIONS = [
   {
     id: "s-here",
@@ -74,7 +77,11 @@ function renderPage() {
 describe("AccountSecurityPage", () => {
   it("lists sessions with the current one marked and only others revocable", async () => {
     renderPage();
-    const list = await screen.findByRole("list", { name: "Sessions" });
+    const list = await screen.findByRole(
+      "list",
+      { name: "Sessions" },
+      LOAD_TIMEOUT
+    );
 
     expect(within(list).getByText("Chrome 131 on Windows")).toBeInTheDocument();
     expect(within(list).getByText("This device")).toBeInTheDocument();
@@ -94,7 +101,11 @@ describe("AccountSecurityPage", () => {
     renderPage();
 
     await user.click(
-      await screen.findByRole("button", { name: "Sign out Safari on iOS" })
+      await screen.findByRole(
+        "button",
+        { name: "Sign out Safari on iOS" },
+        LOAD_TIMEOUT
+      )
     );
     const dialog = await screen.findByRole("alertdialog");
     await user.click(within(dialog).getByRole("button", { name: "Sign out" }));
@@ -108,7 +119,11 @@ describe("AccountSecurityPage", () => {
     renderPage();
 
     await user.click(
-      await screen.findByRole("button", { name: "Sign out other sessions" })
+      await screen.findByRole(
+        "button",
+        { name: "Sign out other sessions" },
+        LOAD_TIMEOUT
+      )
     );
     await user.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", {
@@ -125,7 +140,11 @@ describe("AccountSecurityPage", () => {
     renderPage();
 
     await user.click(
-      await screen.findByRole("button", { name: "Remove Firefox on Linux" })
+      await screen.findByRole(
+        "button",
+        { name: "Remove Firefox on Linux" },
+        LOAD_TIMEOUT
+      )
     );
     await user.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", {
@@ -144,7 +163,11 @@ describe("AccountSecurityPage", () => {
     );
     renderPage();
     expect(
-      await screen.findByText("We couldn't load your sessions.")
+      await screen.findByText(
+        "We couldn't load your sessions.",
+        {},
+        LOAD_TIMEOUT
+      )
     ).toBeInTheDocument();
     expect(
       screen.getAllByRole("button", { name: /try again|retry/i }).length

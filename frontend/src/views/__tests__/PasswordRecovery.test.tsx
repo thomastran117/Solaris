@@ -1,5 +1,6 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "../../test/renderWithProviders";
 
@@ -122,6 +123,25 @@ describe("ResetPasswordPage", () => {
     expect(
       screen.getByRole("link", { name: "Send a new reset link" })
     ).toHaveAttribute("href", "/forgot-password");
+  });
+
+  it("still reaches the form under StrictMode (the token is read once, then kept in a ref)", async () => {
+    window.history.replaceState({}, "", "/reset-password#token=reset-tok");
+    post.mockResolvedValue({ data: { message: "ok" } });
+    renderWithProviders(
+      <StrictMode>
+        <ResetPasswordPage />
+      </StrictMode>
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Choose a new password" })
+    ).toBeInTheDocument();
+    await submitNewPassword();
+    expect(post).toHaveBeenCalledWith("/auth/password/reset", {
+      token: "reset-tok",
+      password: "N3w-Password!",
+    });
   });
 
   it("treats a link without a token as invalid", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -60,10 +60,14 @@ export default function ResetPasswordPage() {
   const [state, setState] = useState<State>({ status: "reading" });
   const [formError, setFormError] = useState<string | null>(null);
 
+  // takeLinkToken() scrubs the URL, so a second effect run (React StrictMode in
+  // development) would find nothing. Read once and keep the token across replays.
+  const linkToken = useRef<string | null | undefined>(undefined);
+
   useEffect(() => {
-    const token = takeLinkToken();
+    if (linkToken.current === undefined) linkToken.current = takeLinkToken();
+    const token = linkToken.current;
     // Reading the URL is the external system this effect syncs from.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setState(
       token ? { status: "form", token } : { status: "link", problem: "invalid" }
     );

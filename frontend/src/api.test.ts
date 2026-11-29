@@ -91,6 +91,36 @@ describe("api client", () => {
     });
   });
 
+  it("refreshes for signed-in /auth endpoints such as sessions and devices", async () => {
+    refreshSession.mockResolvedValue("fresh");
+    respondWith((c) =>
+      c.headers.Authorization === "Bearer fresh"
+        ? { status: 200 }
+        : { status: 401 }
+    );
+
+    await expect(api.get("/auth/sessions")).resolves.toMatchObject({
+      status: 200,
+    });
+    expect(refreshSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "/auth/login",
+    "/auth/refresh",
+    "/auth/google",
+    "/auth/oauth/nonce",
+    "/auth/verify",
+    "/auth/verify-device",
+    "/auth/verify/resend",
+    "/auth/password/forgot",
+    "/auth/password/reset",
+  ])("never refreshes for the credential endpoint %s", async (url) => {
+    respondWith(() => ({ status: 401 }));
+    await api.post(url, {}).catch(() => undefined);
+    expect(refreshSession).not.toHaveBeenCalled();
+  });
+
   it("rejects with the original 401 when the session cannot be restored", async () => {
     refreshSession.mockRejectedValue(new Error("refresh failed"));
     respondWith(() => ({ status: 401 }));
