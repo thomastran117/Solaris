@@ -180,13 +180,6 @@ export const ADMIN_NAV: readonly AdminNavGroup[] = [
         icon: BarChart3,
         capabilities: ["READ_ANALYTICS"],
       },
-      {
-        href: "/admin/reports",
-        label: "Reports",
-        description: "Pricing and sales reports.",
-        icon: FileText,
-        capabilities: ["READ_ANALYTICS"],
-      },
     ],
   },
   {
@@ -218,6 +211,15 @@ export const ADMIN_NAV: readonly AdminNavGroup[] = [
         icon: ShieldAlert,
         // Disputes are raised against the platform account, not a company.
         roles: STAFF_ROLES,
+      },
+      {
+        href: "/admin/reports",
+        label: "Reports",
+        description: "Review content reported by users.",
+        icon: FileText,
+        // Moderation of user reports: AdminReportController is @RequireAuth(ADMIN),
+        // not a company capability.
+        roles: ["ADMIN"],
       },
       {
         href: "/admin/feedback",
