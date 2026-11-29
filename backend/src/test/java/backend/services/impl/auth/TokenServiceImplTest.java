@@ -185,10 +185,11 @@ class TokenServiceImplTest {
         }
 
         @Test
-        void revokedMarker_expiresWithAccessTtl() {
+        void revokedMarker_outlivesEveryTokenOfTheSession() {
             IssuedSession s = service.startSession(USER, "USER", "u@test.com", CLIENT);
             service.revokeSession(s.sid());
-            assertEquals(ACCESS_TTL, cache.getTtlSeconds(TokenServiceImpl.SESSION_REVOKED_PREFIX + s.sid()));
+            assertEquals(Math.max(ACCESS_TTL, REFRESH_TTL),
+                    cache.getTtlSeconds(TokenServiceImpl.SESSION_REVOKED_PREFIX + s.sid()));
         }
 
         @Test
@@ -212,7 +213,7 @@ class TokenServiceImplTest {
         }
 
         @Test
-        void revokeAll_withExcept_keepsThatSession_andSetsNoWatermark() {
+        void revokeAll_withExcept_keepsThatSession_butRejectsLegacyTokens() {
             IssuedSession keep = service.startSession(USER, "USER", "u@test.com", CLIENT);
             IssuedSession drop = service.startSession(USER, "USER", "u@test.com", CLIENT);
             String legacy = service.generateAccessToken(USER, "USER", "u@test.com");
@@ -221,7 +222,8 @@ class TokenServiceImplTest {
 
             assertNotNull(service.authenticateAccessToken(keep.accessToken()));
             assertNull(service.authenticateAccessToken(drop.accessToken()));
-            assertNotNull(service.authenticateAccessToken(legacy));
+            // A sid-less token can't be told apart from "other sessions", so it goes too.
+            assertNull(service.authenticateAccessToken(legacy));
             assertEquals(ConsumeStatus.VALID, service.consumeRefreshToken(keep.refreshToken()).status());
             assertEquals(ConsumeStatus.INVALID, service.consumeRefreshToken(drop.refreshToken()).status());
         }
@@ -296,6 +298,48 @@ class TokenServiceImplTest {
             assertEquals(ConsumeStatus.VALID, r.status());
             assertEquals(s.sid(), r.payload().sid());
             assertEquals("ADMIN", r.payload().role());
+        }
+
+        @Test
+        void continueSession_racingWithRevocation_neverResurrectsTheSession() {
+            // Revocation lands between continueSession's read and its write.
+            IssuedSession s = service.startSession(USER, "USER", "u@test.com", CLIENT);
+            service.consumeRefreshToken(s.refreshToken());
+            String sessionKey = TokenServiceImpl.REFRESH_SESSION_PREFIX + s.sid();
+            InMemoryCacheService racing = new InMemoryCacheService(clock) {
+                boolean fired;
+                @Override public String get(String key) {
+                    String v = cache.get(key);
+                    if (!fired && key.equals(sessionKey)) {
+                        fired = true;
+                        service.revokeSession(s.sid()); // the reuse-detection path
+                    }
+                    return v;
+                }
+                @Override public void set(String key, String value, long ttl) { cache.set(key, value, ttl); }
+                @Override public boolean exists(String key) { return cache.exists(key); }
+                @Override public Boolean delete(String key) { return cache.delete(key); }
+                @Override public void setAdd(String k, String m, long ttl) { cache.setAdd(k, m, ttl); }
+                @Override public Long setRemove(String k, String... m) { return cache.setRemove(k, m); }
+            };
+            TokenServiceImpl racer = new TokenServiceImpl(env, racing, clock);
+            racer.validateJwtSecret();
+
+            String next = racer.continueSession(s.sid(), "USER", "u@test.com");
+
+            assertNull(next, "a revoked session must not be continued");
+            assertNull(cache.get(sessionKey), "the session record must not be recreated");
+            assertTrue(cache.keys().stream().noneMatch(k -> k.startsWith(TokenServiceImpl.REFRESH_TOKEN_PREFIX)),
+                    "no usable refresh token may remain");
+        }
+
+        @Test
+        void revokedSid_cannotBeRefreshedEvenIfARecordSurvived() {
+            IssuedSession s = service.startSession(USER, "USER", "u@test.com", CLIENT);
+            // Simulate a stray record: marker set, session and token still present.
+            cache.set(TokenServiceImpl.SESSION_REVOKED_PREFIX + s.sid(), "1", REFRESH_TTL);
+
+            assertEquals(ConsumeStatus.INVALID, service.consumeRefreshToken(s.refreshToken()).status());
         }
 
         @Test
