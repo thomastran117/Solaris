@@ -166,6 +166,7 @@ The Python Playwright suite in `playwright/tests/` runs against a built frontend
 - **`test_theme.py`.** The `dark` class is set before hydration from the system preference, a stored choice overrides it, the toggle persists across reloads, account and seller routes respect the visitor's choice, and pages hydrate without console errors in both themes.
 - **`test_cart_checkout.py`.** Add to cart opens the drawer and persists across reloads, `/checkout` requires a session, and placing an order sends an `Idempotency-Key` and the expected body, then shows the payment step ("Payments aren't configured" without a Stripe key).
 - **`test_signup.py`.** Signup sends the `captcha` field and shows the inbox step, the login page carries `?next=` to signup, and the `/verify-email` and `/verify-device` links handle valid and spent tokens.
+- **`test_admin_access.py`.** A shopper is refused the seller workspace and staff tools, even on direct navigation. The fixture company owner reaches capability-gated pages but not admin-only platform tools.
 - **`test_session_lifecycle.py`.** It covers:
   - the refresh sends `X-Requested-With` and rotates the cookie
   - tabs opening at once never race on the single-use cookie, thanks to the Web Lock

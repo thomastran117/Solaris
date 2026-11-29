@@ -62,4 +62,61 @@ describe("AdminShell", () => {
       "/"
     );
   });
+
+  it("refuses a page the member's capabilities don't cover, even opened directly", async () => {
+    describeMyAccess.mockResolvedValue({
+      data: { capabilities: ["FULFILL_ORDERS", "READ_PRODUCTS"] },
+    });
+    setMockUrl("/admin/team");
+    renderWithProviders(<AdminShell>Team page</AdminShell>, {
+      auth: signedIn({ companyId: "c1" }),
+    });
+
+    expect(
+      await screen.findByText("You don't have access to this page")
+    ).toBeInTheDocument();
+    expect(screen.getByRole("main")).not.toHaveTextContent("Team page");
+  });
+
+  it("holds capability-gated pages while capabilities load", () => {
+    describeMyAccess.mockReturnValue(new Promise(() => {}));
+    setMockUrl("/admin/products/new");
+    renderWithProviders(<AdminShell>Editor</AdminShell>, {
+      auth: signedIn({ companyId: "c1" }),
+    });
+
+    expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
+    expect(screen.getByRole("main")).not.toHaveTextContent("Editor");
+  });
+
+  it("renders a sub-page when the parent area is allowed", async () => {
+    describeMyAccess.mockResolvedValue({
+      data: { capabilities: ["MANAGE_PRODUCTS"] },
+    });
+    setMockUrl("/admin/products/new");
+    renderWithProviders(<AdminShell>Editor</AdminShell>, {
+      auth: signedIn({ companyId: "c1" }),
+    });
+
+    expect(await screen.findByText("Editor")).toBeInTheDocument();
+  });
+
+  it("refuses staff-only pages to a shopper and the workspace to non-sellers", () => {
+    setMockUrl("/admin/disputes");
+    const { unmount } = renderWithProviders(<AdminShell>Disputes</AdminShell>, {
+      auth: signedIn({ role: "USER" }),
+    });
+    expect(
+      screen.getByText("You don't have access to this page")
+    ).toBeInTheDocument();
+    unmount();
+
+    setMockUrl("/admin");
+    renderWithProviders(<AdminShell>Overview</AdminShell>, {
+      auth: signedIn({ role: "USER" }),
+    });
+    expect(
+      screen.getByText("You don't have access to this page")
+    ).toBeInTheDocument();
+  });
 });

@@ -12,6 +12,7 @@ This handbook is the tracked source of truth for understanding, running, testing
 ## Reference
 
 - [API guide](api-guide.md) — authentication, envelopes, endpoint families, and examples
+- [Authorization](authorization.md) — platform roles, company capabilities, marketplace ownership, the 403/404 convention, and how to add a check
 - [Configuration](configuration.md) — environment variables and external integrations
 - [Testing](testing.md) — unit, integration, frontend, browser, and CI workflows
 - [Operations](operations.md) — health, logs, migrations, resets, and troubleshooting

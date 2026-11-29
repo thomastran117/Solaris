@@ -31,7 +31,7 @@ Local login, signup, verification, OAuth, refresh, logout, and device operations
 - `POST /auth/refresh` consumes the cookie and sets a replacement. Refresh tokens are single-use.
 - `POST /auth/logout` ends the session behind the cookie and blacklists the presented access token.
 - Protected controller methods use `@RequireAuth`, optionally with allowed roles.
-- Company- and vendor-scoped services also verify membership and role within the requested resource.
+- Company- and vendor-scoped services also verify membership and role within the requested resource. See [Authorization](authorization.md) for the role and capability matrix and the `403`/`404` convention. In short: a scope you cannot access is `403`, and a resource you cannot see inside an accessible scope is `404`.
 
 ### Sessions
 

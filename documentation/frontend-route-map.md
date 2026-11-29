@@ -118,7 +118,13 @@ Target: `(merchant)/layout.tsx` uses the same `RequireAuth` guard, sets `noindex
 | 52 | `/admin/drivers` | `DriverDispatchPage.tsx` | `drivers/page.tsx` | `FULFILL_ORDERS` (Orders → Delivery dispatch); uses STOMP WebSocket `/api/ws/delivery` (upgrade passes through the rewrite; verified in #86) |
 | 53 | `/admin/disputes` | `AdminDisputesPage.tsx` | `disputes/page.tsx` | Platform role `SUPPORT`, `MODERATOR`, or `ADMIN` (Platform → Chargebacks) |
 
-The sidebar column records which signed-in users see each link. Company items need membership plus any listed capability (from `useCompanyCapabilities` in `hooks/useCompanyRole.ts`) and mirror the backend's checks; purchase orders and transfers moved from `MANAGE_PRODUCTS` to `MANAGE_INVENTORY`, which is what their services require. It is informational only. Direct navigation to any of these URLs with a valid session reaches the page, and the backend rejects calls the user is not authorized to make.
+The sidebar column records which signed-in users see each link. Company items need membership plus any listed capability (from `useCompanyCapabilities` in `hooks/useCompanyRole.ts`) and mirror the backend's checks; purchase orders and transfers moved from `MANAGE_PRODUCTS` to `MANAGE_INVENTORY`, which is what their services require. `AdminShell` enforces the same rules on direct navigation (#92):
+
+- A URL maps to its most specific sidebar item. For example, `/admin/products/new` maps to Products.
+- When the user lacks the item's capability or role, the shell renders an access-denied state instead of the page. It does the same for `/admin` when the user has neither a company nor a staff role.
+- The backend still rejects every call the user is not authorized to make.
+
+See [Authorization](authorization.md#frontend-gating).
 
 ## New Routes and Files
 
