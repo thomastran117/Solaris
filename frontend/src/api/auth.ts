@@ -51,6 +51,9 @@ export const authApi = {
   google: (idToken: string) =>
     api.post<LoginResponse>("/auth/google", { idToken }),
 
+  microsoft: (idToken: string) =>
+    api.post<LoginResponse>("/auth/microsoft", { idToken }),
+
   /** Creates the account and emails a verification link (201). */
   signup: (body: Credentials) =>
     api.post<{ message: string }>("/auth/signup", body),

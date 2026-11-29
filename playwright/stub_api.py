@@ -1,8 +1,14 @@
 """Fixture stand-in for the Spring Boot API, used by the frontend smoke tests in CI.
 
 It serves the public storefront endpoints that server-rendered pages read, and a
-minimal session flow (refresh, login) for the auth-boundary tests, all wrapped in
-the backend's ApiResponse envelope. It is intentionally tiny and dependency-free
+minimal session flow for the auth tests, all wrapped in the backend's ApiResponse
+envelope. Sessions behave like the real backend where the frontend depends on it:
+
+- Refresh cookies are single-use. The fixture values `valid` (Sam), `other`
+  (Olive) and `vendor` (Vera, seller) always work so tests can seed them; every
+  refresh replaces the cookie with a rotated value (`valid~3`) that works once.
+- `/auth/refresh` and `/auth/logout` require `X-Requested-With: XMLHttpRequest`
+  (the backend's @CsrfGuarded), and `/profile` answers for the access token's user. It is intentionally tiny and dependency-free
 (Python standard library only) so CI can exercise the real Next.js standalone
 server without PostgreSQL, Redis, Elasticsearch, or Kafka.
 
@@ -84,12 +90,75 @@ ANNOUNCEMENTS = {
 }
 
 
-def _jwt() -> str:
-    payload = base64.b64encode(json.dumps({"sub": "u1", "exp": 4102444800}).encode()).decode().rstrip("=")
+def _jwt(sub: str = "u1") -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": sub, "exp": 4102444800}).encode()).decode().rstrip("=")
     return f"eyJhbGciOiJIUzI1NiJ9.{payload}.sig"
 
 
 SESSION_TOKEN = _jwt()
+
+# Fixture users, keyed by the base refresh-cookie value.
+USERS = {
+    "valid": {"sub": "u1", "email": "sam@example.test", "firstName": "Sam", "lastName": "Shopper"},
+    "other": {"sub": "u2", "email": "olive@example.test", "firstName": "Olive", "lastName": "Other"},
+    "vendor": {"sub": "u3", "email": "vera@example.test", "firstName": "Vera", "lastName": "Vendor"},
+}
+USERS_BY_SUB = {u["sub"]: u for u in USERS.values()}
+USER_BY_EMAIL = {u["email"]: base for base, u in USERS.items()}
+
+ROTATION_LOCK = threading.Lock()
+ROTATION = {"next": 1, "live": set(), "spent": set()}
+
+
+def rotate(base: str) -> str:
+    """Issues the next single-use cookie value for a session."""
+    with ROTATION_LOCK:
+        value = f"{base}~{ROTATION['next']}"
+        ROTATION["next"] += 1
+        ROTATION["live"].add(value)
+        return value
+
+
+def consume(value: str) -> str | None:
+    """Returns the session's base user for a usable cookie value, consuming rotated ones."""
+    if value in USERS:
+        return value
+    with ROTATION_LOCK:
+        if value in ROTATION["live"]:
+            ROTATION["live"].discard(value)
+            ROTATION["spent"].add(value)
+            return value.split("~", 1)[0]
+    return None
+
+
+def refresh_cookie(value: str) -> dict:
+    return {"Set-Cookie": f"refreshToken={value}; Path=/; HttpOnly; SameSite=Strict"}
+
+
+def cookie_value(cookie_header: str, name: str = "refreshToken") -> str | None:
+    for part in cookie_header.split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == name:
+            return value
+    return None
+
+
+def bearer_user(headers) -> dict | None:
+    auth = headers.get("Authorization") or ""
+    if not auth.startswith("Bearer "):
+        return None
+    try:
+        part = auth[7:].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (IndexError, ValueError):
+        return None
+    return USERS_BY_SUB.get(claims.get("sub"))
+
+
+def session_for(base: str, rotated: str) -> tuple[dict, dict]:
+    user = USERS[base]
+    body = {"accessToken": _jwt(user["sub"]), "email": user["email"], "role": "USER", "tier": "FREE"}
+    return body, refresh_cookie(rotated)
 
 ORDER_ID = "77777777-7777-7777-7777-777777777777"
 ORDERS: dict[str, dict] = {}
@@ -180,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                 "method": self.command, "path": path,
                 "cookie": self.headers.get("Cookie"), "authorization": self.headers.get("Authorization"),
                 "idempotencyKey": self.headers.get("Idempotency-Key"),
+                "requestedWith": self.headers.get("X-Requested-With"),
                 "body": body,
             }) + "\n")
 
@@ -201,14 +271,35 @@ class Handler(BaseHTTPRequestHandler):
         recorded = path.startswith("/api/auth/") or path == "/api/orders"
         self._record(self.path, body if recorded else None)
         cookie = self.headers.get("Cookie") or ""
+        csrf_ok = self.headers.get("X-Requested-With") == "XMLHttpRequest"
+        if path in ("/api/auth/refresh", "/api/auth/logout") and not csrf_ok:
+            return self._send(*err(403, "CSRF_REJECTED"))
         if path == "/api/auth/refresh":
-            if "refreshToken=valid" in cookie:
-                return self._send(*ok({"accessToken": SESSION_TOKEN, "email": "sam@example.test", "role": "USER", "tier": "FREE"}),
-                                  {"Set-Cookie": "refreshToken=valid; Path=/; HttpOnly; SameSite=Strict"})
-            if "refreshToken=vendor" in cookie:
-                return self._send(*ok({"accessToken": SESSION_TOKEN, "email": "vera@example.test", "role": "USER", "tier": "FREE"}),
-                                  {"Set-Cookie": "refreshToken=vendor; Path=/; HttpOnly; SameSite=Strict"})
-            return self._send(*err(401, "UNAUTHORIZED"))
+            presented = cookie_value(cookie)
+            base = consume(presented) if presented else None
+            if not base:
+                return self._send(*err(401, "UNAUTHORIZED"))
+            body, headers = session_for(base, rotate(base))
+            return self._send(*ok(body), headers)
+        if path == "/api/auth/logout" and self.command == "POST":
+            presented = cookie_value(cookie)
+            if presented:
+                consume(presented)
+            return self._send(*ok({"message": "Logged out."}),
+                              {"Set-Cookie": "refreshToken=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
+        if path == "/api/auth/oauth/nonce" and self.command == "POST":
+            return self._send(*ok({"nonce": "stub-nonce", "expiresIn": 600}), {"Cache-Control": "no-store"})
+        if path in ("/api/auth/google", "/api/auth/microsoft") and self.command == "POST":
+            base = USER_BY_EMAIL.get((body or {}).get("idToken", ""), "valid")
+            user = USERS[base]
+            return self._send(*ok({"token": _jwt(user["sub"]), "email": user["email"], "usertype": "USER", "tier": "FREE"}),
+                              refresh_cookie(rotate(base)))
+        if path == "/api/profile":
+            user = bearer_user(self.headers)
+            if not user:
+                return self._send(*err(401, "UNAUTHORIZED"))
+            return self._send(*ok({"id": user["sub"], "email": user["email"], "firstName": user["firstName"],
+                                   "lastName": user["lastName"], "phoneNumber": None, "address": None, "tier": "FREE"}))
         # Opt-in seller session (cookie refreshToken=vendor): owner of COMPANY_ID with
         # every capability, for exercising the seller workspace.
         if path == "/api/companies/mine":
@@ -223,8 +314,11 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/auth/login", "/api/auth/verify-device") and self.command == "POST":
             if path == "/api/auth/verify-device" and query.get("token") != ["good"]:
                 return self._send(*err(400, "This device link has expired."))
-            return self._send(*ok({"token": SESSION_TOKEN, "email": "sam@example.test", "usertype": "USER", "tier": "FREE"}),
-                              {"Set-Cookie": "refreshToken=valid; Path=/; HttpOnly; SameSite=Strict"})
+            # Password login signs in whichever fixture user owns the email (Sam by default).
+            base = USER_BY_EMAIL.get((body or {}).get("email", ""), "valid")
+            user = USERS[base]
+            return self._send(*ok({"token": _jwt(user["sub"]), "email": user["email"], "usertype": "USER", "tier": "FREE"}),
+                              refresh_cookie(rotate(base)))
         if path == "/api/auth/signup" and self.command == "POST":
             return self._send(201, ok({"message": "Verification email sent"})[1])
         if path == "/api/auth/verify" and self.command == "POST":

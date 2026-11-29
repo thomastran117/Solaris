@@ -57,8 +57,8 @@ Container-to-container traffic always uses the container ports and service names
 | `NEXT_PUBLIC_BACKEND_WS_URL`     | Optional WebSocket base URL including `/api`; otherwise derived from the browser origin plus `/api`       |
 | `NEXT_PUBLIC_FRONTEND_URL`       | Canonical frontend URL used for OAuth redirect URIs and metadata; otherwise the browser origin            |
 | `NEXT_PUBLIC_GOOGLE_CLIENT_ID`   | Public Google OAuth client ID                                                                             |
-| `NEXT_PUBLIC_MSAL_CLIENT_ID`     | Public Microsoft application ID                                                                           |
-| `NEXT_PUBLIC_MSAL_AUTHORITY`     | Microsoft authority URL                                                                                   |
+| `NEXT_PUBLIC_MSAL_CLIENT_ID`     | Public Microsoft application ID; the Microsoft button is shown only when set. Must match `MICROSOFT_CLIENT_ID` |
+| `NEXT_PUBLIC_MSAL_AUTHORITY`     | Microsoft authority URL; defaults to `https://login.microsoftonline.com/common`. The redirect URI is `<NEXT_PUBLIC_FRONTEND_URL>/auth/microsoft` |
 | `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` | Public reCAPTCHA site key                                                                                 |
 
 Changing these values requires rebuilding the frontend container. For a local `npm run dev` process, put overrides in `frontend/.env.local`, which Git ignores.

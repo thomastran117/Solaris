@@ -166,8 +166,21 @@ The Python Playwright suite in `playwright/tests/` runs against a built frontend
 - **`test_theme.py`.** The `dark` class is set before hydration from the system preference, a stored choice overrides it, the toggle persists across reloads, account and seller routes respect the visitor's choice, and pages hydrate without console errors in both themes.
 - **`test_cart_checkout.py`.** Add to cart opens the drawer and persists across reloads, `/checkout` requires a session, and placing an order sends an `Idempotency-Key` and the expected body, then shows the payment step ("Payments aren't configured" without a Stripe key).
 - **`test_signup.py`.** Signup sends the `captcha` field and shows the inbox step, the login page carries `?next=` to signup, and the `/verify-email` and `/verify-device` links handle valid and spent tokens.
+- **`test_session_lifecycle.py`.** It covers:
+  - the refresh sends `X-Requested-With` and rotates the cookie
+  - tabs opening at once never race on the single-use cookie, thanks to the Web Lock
+  - signing out in one tab signs out the others
+  - the next user never sees the previous user's data, both after sign-out and when another tab signs in as someone else
+  - OAuth callback pages scrub and discard tokens when opened without an opener
+  - the frontend security headers are present
 
-The storefront and auth tests expect the frontend to talk to `playwright/stub_api.py`, a standard-library fixture server for the public storefront, session, signup and verification endpoints (it records auth request bodies so tests can assert their shape). A `refreshToken=valid` cookie is a shopper session; `refreshToken=vendor` is the owner of the fixture company with every capability, for exercising the seller workspace, rather than the real backend. The `Frontend Smoke Tests` CI job runs exactly this setup. To reproduce it locally from the repository root:
+The storefront and auth tests expect the frontend to talk to `playwright/stub_api.py`, a standard-library fixture server for the public storefront, session, signup and verification endpoints (it records auth request bodies so tests can assert their shape). Instead of the real backend, the stub provides these sessions:
+
+- `refreshToken=valid` is Sam, a shopper.
+- `refreshToken=other` is Olive, a second shopper, for user-switch tests. Password login as `olive@example.test` signs her in.
+- `refreshToken=vendor` is the owner of the fixture company with every capability, for exercising the seller workspace.
+
+Like the backend, the stub rotates refresh cookies. The fixture values always work, but every refresh replaces them with a rotated value that works exactly once. It also requires `X-Requested-With: XMLHttpRequest` on `/auth/refresh` and `/auth/logout`. The `Frontend Smoke Tests` CI job runs exactly this setup. To reproduce it locally from the repository root:
 
 ```powershell
 python playwright/stub_api.py 8090          # in its own terminal

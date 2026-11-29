@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { makeStore, type AppStore, type RootState } from "../stores";
 import { ThemeProvider } from "../components/theme/ThemeProvider";
 import { CartDrawerProvider } from "../components/cart/CartDrawer";
+import { bindApiQueryClient, bindApiStore } from "../api/authBridge";
 
 type AuthOverrides = Partial<RootState["auth"]>;
 
@@ -28,7 +29,8 @@ export function signedIn(overrides: AuthOverrides = {}): AuthOverrides {
 
 /**
  * Renders with the app's client providers: a fresh Redux store, a TanStack
- * Query client with retries off, the theme provider and the cart drawer.
+ * Query client with retries off, the theme provider and the cart drawer. Like
+ * the app, it binds the store and client for non-React session code.
  */
 export function renderWithProviders(
   ui: ReactElement,
@@ -40,6 +42,8 @@ export function renderWithProviders(
   const client =
     queryClient ??
     new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  bindApiStore(appStore);
+  bindApiQueryClient(client);
   const result = render(
     <Provider store={appStore}>
       <QueryClientProvider client={client}>

@@ -4,7 +4,8 @@ import { useCallback } from "react";
 import { useRouter } from "next/navigation";
 import api from "../api";
 import type { AuthSession } from "../api/auth";
-import { useAppDispatch } from "../stores/hooks";
+import { useAppDispatch, useAppStore } from "../stores/hooks";
+import { announceSignIn, switchUserData } from "../api/session";
 import { setCredentials } from "../stores/authSlice";
 import { DEFAULT_AFTER_LOGIN } from "../lib/routes";
 import { safeNextPath } from "../lib/safeRedirect";
@@ -27,14 +28,18 @@ export function withNext(path: string): string {
 
 /**
  * Stores a new session, loads the user's company membership (merchant pages
- * need it), then navigates to the post-login destination.
+ * need it), tells other tabs, then navigates to the post-login destination.
+ * Signing in as a different user than the one cached in this tab drops every
+ * cached server response first.
  */
 export function useCompleteSignIn(): (session: AuthSession) => Promise<void> {
   const router = useRouter();
   const dispatch = useAppDispatch();
+  const store = useAppStore();
 
   return useCallback(
     async (session: AuthSession) => {
+      const previousUser = store.getState().auth.userId;
       dispatch(
         setCredentials({
           accessToken: session.token,
@@ -43,6 +48,9 @@ export function useCompleteSignIn(): (session: AuthSession) => Promise<void> {
           tier: session.tier,
         })
       );
+      const currentUser = store.getState().auth.userId;
+      if (previousUser && previousUser !== currentUser) switchUserData();
+      announceSignIn(currentUser);
       try {
         const res = await api.get<{ id: string }>("/companies/mine");
         dispatch(setCredentials({ companyId: res.data.id }));
@@ -51,6 +59,6 @@ export function useCompleteSignIn(): (session: AuthSession) => Promise<void> {
       }
       router.replace(postLoginDestination());
     },
-    [dispatch, router]
+    [dispatch, router, store]
   );
 }

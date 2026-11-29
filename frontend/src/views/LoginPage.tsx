@@ -7,12 +7,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { MailCheck } from "lucide-react";
 import { authApi, needsDeviceVerification } from "../api/auth";
-import {
-  AuthCard,
-  AuthDivider,
-  FormAlert,
-  GoogleIcon,
-} from "../components/auth/AuthShell";
+import { AuthCard, FormAlert } from "../components/auth/AuthShell";
 import { Button } from "../components/ui/Button";
 import { Field } from "../components/ui/Field";
 import { Input } from "../components/ui/Input";
@@ -23,7 +18,7 @@ import {
   useCompleteSignIn,
   withNext,
 } from "../hooks/useCompleteSignIn";
-import { useGoogleSignIn } from "../hooks/useGoogleSignIn";
+import { OAuthButtons } from "../components/auth/OAuthButtons";
 import { apiErrorMessage, apiErrorStatus } from "../lib/apiError";
 import { loginSchema, type LoginValues } from "../schemas/auth";
 import { useAppSelector } from "../stores/hooks";
@@ -42,7 +37,7 @@ export default function LoginPage() {
   const captcha = useCaptcha();
   const [formError, setFormError] = useState<string | null>(null);
   const [deviceCheck, setDeviceCheck] = useState(false);
-  const [googlePending, setGooglePending] = useState(false);
+  const [oauthPending, setOauthPending] = useState(false);
 
   const {
     register,
@@ -53,7 +48,7 @@ export default function LoginPage() {
     defaultValues: { email: "", password: "" },
   });
 
-  const busy = isSubmitting || googlePending;
+  const busy = isSubmitting || oauthPending;
 
   // Already signed in (e.g. the session was restored from the refresh cookie
   // after a cross-site return): go straight to the destination. Waits while a
@@ -79,24 +74,6 @@ export default function LoginPage() {
       setFormError(loginErrorMessage(error));
     }
   });
-
-  const google = useGoogleSignIn(async (idToken) => {
-    setFormError(null);
-    setDeviceCheck(false);
-    setGooglePending(true);
-    try {
-      const res = await authApi.google(idToken);
-      if (needsDeviceVerification(res.data)) {
-        setDeviceCheck(true);
-        return;
-      }
-      await completeSignIn(res.data);
-    } catch (error) {
-      setFormError(loginErrorMessage(error));
-    } finally {
-      setGooglePending(false);
-    }
-  }, setFormError);
 
   return (
     <AuthCard
@@ -160,21 +137,17 @@ export default function LoginPage() {
         </Button>
       </form>
 
-      {google.available && (
-        <>
-          <AuthDivider />
-          <Button
-            variant="outline"
-            className="w-full"
-            onClick={google.start}
-            loading={googlePending}
-            disabled={busy}
-          >
-            {!googlePending && <GoogleIcon />}
-            Continue with Google
-          </Button>
-        </>
-      )}
+      <OAuthButtons
+        mode="signin"
+        disabled={isSubmitting}
+        onPendingChange={setOauthPending}
+        onStart={() => {
+          setFormError(null);
+          setDeviceCheck(false);
+        }}
+        onDeviceCheck={() => setDeviceCheck(true)}
+        onError={setFormError}
+      />
     </AuthCard>
   );
 }

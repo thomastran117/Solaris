@@ -1,9 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import axios from "axios";
-import Environment from "../../configuration/Environment";
-import { envelopeData } from "../../api/envelope";
+import { loadCompanyId } from "../../api/companyMembership";
 import { refreshSession } from "../../api/session";
 import { sessionRestoreSettled, setCredentials } from "../../stores/authSlice";
 import { useAppDispatch } from "../../stores/hooks";
@@ -32,25 +30,8 @@ export default function AuthInitializer({
 
     refreshSession()
       .then(async (accessToken) => {
-        try {
-          // Raw axios: a 401/403 here means "no company", not an expired token, so it
-          // must not trigger the shared client's refresh-and-retry interceptor.
-          const companyResp = await axios.get(
-            `${Environment.backend_url}/companies/mine`,
-            {
-              headers: { Authorization: `Bearer ${accessToken}` },
-              withCredentials: true,
-            }
-          );
-          if (!cancelled) {
-            const company = envelopeData<{ id?: string } | null>(
-              companyResp.data
-            );
-            dispatch(setCredentials({ companyId: company?.id ?? null }));
-          }
-        } catch {
-          // No company associated with this account; companyId stays null.
-        }
+        const companyId = await loadCompanyId(accessToken);
+        if (!cancelled) dispatch(setCredentials({ companyId }));
       })
       .catch(() => {
         // Anonymous visitor or expired session; refreshSession cleared credentials.

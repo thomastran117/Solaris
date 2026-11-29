@@ -1,17 +1,11 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import type { UserTier } from "../types/user";
-
-function isTokenExpired(token: string): boolean {
-  try {
-    const payload = JSON.parse(atob(token.split(".")[1]));
-    return typeof payload.exp === "number" && payload.exp * 1000 < Date.now();
-  } catch {
-    return true;
-  }
-}
+import { decodeJwtPayload, isJwtExpired } from "../lib/jwt";
 
 interface AuthState {
   accessToken: string | null;
+  /** The signed-in user's id (the access token's `sub`); used to detect a user switch. */
+  userId: string | null;
   email: string | null;
   role: string | null;
   companyId: string | null;
@@ -25,6 +19,7 @@ interface AuthState {
 
 const initialState: AuthState = {
   accessToken: null,
+  userId: null,
   email: null,
   role: null,
   companyId: null,
@@ -50,7 +45,10 @@ const authSlice = createSlice({
         const token = action.payload.accessToken;
         // Discard already-expired tokens rather than storing them — prevents stale
         // tokens from being sent until the axios interceptor catches the 401.
-        state.accessToken = token && !isTokenExpired(token) ? token : null;
+        state.accessToken = token && !isJwtExpired(token) ? token : null;
+        state.userId = state.accessToken
+          ? (decodeJwtPayload(state.accessToken)?.sub ?? null)
+          : null;
       }
       if (action.payload.email !== undefined) {
         state.email = action.payload.email;
@@ -67,6 +65,7 @@ const authSlice = createSlice({
     },
     clearCredentials: (state) => {
       state.accessToken = null;
+      state.userId = null;
       state.email = null;
       state.role = null;
       state.companyId = null;

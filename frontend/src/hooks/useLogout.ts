@@ -2,19 +2,16 @@
 
 import { useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { useQueryClient } from "@tanstack/react-query";
 import api from "../api";
-import { useAppDispatch } from "../stores/hooks";
-import { clearCredentials } from "../stores/authSlice";
+import { endSession } from "../api/session";
 
 /**
  * Signs out: revokes the session server-side (best effort), clears local
- * credentials and every cached server response, then goes to /login.
+ * credentials and every cached server response, tells the other tabs to do the
+ * same, then goes to /login.
  */
 export function useLogout(): () => Promise<void> {
   const router = useRouter();
-  const dispatch = useAppDispatch();
-  const queryClient = useQueryClient();
 
   return useCallback(async () => {
     try {
@@ -22,9 +19,7 @@ export function useLogout(): () => Promise<void> {
     } catch {
       // The token may already be expired; local state is cleared regardless.
     }
-    dispatch(clearCredentials());
-    // Drop every cached response so the next user never sees this one's data.
-    queryClient.clear();
+    endSession({ broadcast: true });
     router.push("/login");
-  }, [dispatch, queryClient, router]);
+  }, [router]);
 }

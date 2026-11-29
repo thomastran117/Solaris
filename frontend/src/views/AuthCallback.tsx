@@ -6,15 +6,31 @@ import { XCircle } from "lucide-react";
 import { AuthCard } from "../components/auth/AuthShell";
 import { Button } from "../components/ui/Button";
 import { Spinner } from "../components/ui/Spinner";
-import { GOOGLE_OAUTH_MESSAGE } from "../hooks/useGoogleSignIn";
+import {
+  OAUTH_CALLBACK_MESSAGE,
+  type OAuthCallbackMessage,
+  type PopupProvider,
+} from "../hooks/useOAuthPopup";
+
+const LABELS: Record<PopupProvider, string> = {
+  google: "Google",
+  microsoft: "Microsoft",
+};
 
 /**
- * Google OAuth popup redirect target. Reads `id_token` and `state` from the URL
- * fragment (which never reaches the server), scrubs the fragment from the
- * address bar and history, posts both to the opener window, and closes. The
- * opener only accepts the message from the popup it opened with that state.
+ * OAuth popup redirect target (`/auth/google`, `/auth/microsoft`). Reads
+ * `id_token` and `state` from the URL fragment (which never reaches the
+ * server), scrubs the fragment from the address bar and history, posts both to
+ * the opener window, and closes. The opener only accepts the message from the
+ * popup it opened, for the same provider and state. Opened directly (no
+ * opener), the token is discarded.
  */
-export default function AuthCallback() {
+export default function AuthCallback({
+  provider,
+}: {
+  provider: PopupProvider;
+}) {
+  const label = LABELS[provider];
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -28,25 +44,33 @@ export default function AuthCallback() {
       );
       const idToken = hash.get("id_token");
       const state = hash.get("state");
-      if (idToken && state && window.opener) {
-        window.opener.postMessage(
-          { type: GOOGLE_OAUTH_MESSAGE, token: idToken, state },
-          window.location.origin
+      if (hash.get("error")) {
+        // e.g. access_denied when the user cancels at the provider.
+        setError(
+          `${label} sign-in was cancelled or refused. Please try again.`
         );
+      } else if (idToken && state && window.opener) {
+        const message: OAuthCallbackMessage = {
+          type: OAUTH_CALLBACK_MESSAGE,
+          provider,
+          token: idToken,
+          state,
+        };
+        window.opener.postMessage(message, window.location.origin);
         window.close();
       } else {
         setError(
-          "We didn't receive a sign-in token from Google. Please try again."
+          `We didn't receive a sign-in token from ${label}. Please try again.`
         );
       }
     } catch {
       setError("Something went wrong. Please try again.");
     }
-  }, []);
+  }, [label, provider]);
 
   if (error) {
     return (
-      <AuthCard title="Google sign-in failed" description={error}>
+      <AuthCard title={`${label} sign-in failed`} description={error}>
         <div className="flex flex-col items-center gap-6 py-2">
           <XCircle className="size-10 text-danger" aria-hidden />
           <Button asChild className="w-full">
@@ -60,7 +84,7 @@ export default function AuthCallback() {
   return (
     <AuthCard
       title="Finishing sign-in…"
-      description="Completing your Google sign-in. This window closes on its own."
+      description={`Completing your ${label} sign-in. This window closes on its own.`}
     >
       <div
         className="flex justify-center py-6"
