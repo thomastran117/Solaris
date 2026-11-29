@@ -20,8 +20,9 @@ import java.util.function.Function;
  *   <li>Refresh tokens are stored only as SHA-256 hashes and map to their sid.</li>
  *   <li>A consumed token leaves a "spent" marker. Presenting a spent token again after the
  *       reuse grace window is treated as theft: the whole session is revoked.</li>
- *   <li>Revoking a session deletes its live refresh token and marks the sid revoked for one
- *       access-token TTL, so outstanding access tokens for that session stop working too.</li>
+ *   <li>Revoking a session marks the sid revoked (for at least the refresh-token TTL), then
+ *       deletes its live refresh token. Outstanding access tokens for that session stop
+ *       working, and a refresh racing with the revocation cannot recreate the session.</li>
  * </ul>
  */
 public interface TokenService {
@@ -108,8 +109,9 @@ public interface TokenService {
     void revokeSession(String sid);
 
     /**
-     * Revokes every session of a user except {@code exceptSid} (may be null). When nothing is
-     * kept, also sets a not-before watermark so sid-less access tokens are rejected too.
+     * Revokes every session of a user except {@code exceptSid} (may be null), and sets a
+     * not-before watermark so sid-less (legacy) access tokens issued so far are rejected
+     * too. Tokens that carry a sid are exempt from the watermark, so the kept session works.
      */
     void revokeAllSessions(UUID userId, String exceptSid);
 
