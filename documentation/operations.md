@@ -115,6 +115,7 @@ Redis holds caches and transient coordination state. Verify the backend uses `re
 
 - Cache loss should not delete PostgreSQL business data.
 - Clearing Redis may invalidate sessions, rate-limit state, reservations, or locks, so do not treat it as a harmless cache flush on a shared environment.
+- One-time links live under `ott:{purpose}:live:*` (hashed tokens), with redemption status under `ott:{purpose}:status:*` for seven days after expiry or use. Pre-migration raw keys (`email:verify:*`, `device:verify:*`) are still redeemed until they expire.
 - Sessions live under `refresh:session:*`, `refresh:token:*` (hashed tokens), `refresh:spent:*`, and `refresh:user:*`; revocation markers under `auth:session:revoked:*` and `auth:user:not-before:*`. Key names never contain a raw token.
 - The release that introduced session families stores refresh tokens hashed. Refresh tokens issued before it are not found, so every user signs in once more after that deploy.
 - Investigate lock and reservation timing before changing `LOCK_TTL_SECONDS`, `ORDER_RESERVATION_TTL_SECONDS`, or `ORDER_STALE_MINUTES`.

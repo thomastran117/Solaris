@@ -2,157 +2,127 @@ package backend.services.impl.auth;
 
 import backend.configurations.environment.EnvironmentSetting;
 import backend.exceptions.http.BadRequestException;
-import backend.services.intf.CacheService;
+import backend.exceptions.http.TokenExpiredException;
+import backend.exceptions.http.TokenInvalidException;
+import backend.exceptions.http.TokenUsedException;
 import backend.services.intf.support.EmailService;
+import backend.testutil.InMemoryCacheService;
+import backend.testutil.MutableClock;
 import backend.testutil.TestIds;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class EmailVerificationServiceImplTest {
 
-    private CacheService cache;
+    private static final long TTL = 86_400L;
+
+    private MutableClock clock;
+    private InMemoryCacheService cache;
     private EmailService emailService;
-    private EnvironmentSetting env;
-    private EnvironmentSetting.Email emailConf;
     private EmailVerificationServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        cache = mock(CacheService.class);
+        clock = new MutableClock(Instant.now());
+        cache = new InMemoryCacheService(clock);
         emailService = mock(EmailService.class);
-        env = mock(EnvironmentSetting.class);
-        emailConf = mock(EnvironmentSetting.Email.class);
+        EnvironmentSetting env = mock(EnvironmentSetting.class);
+        EnvironmentSetting.Email emailConf = mock(EnvironmentSetting.Email.class);
         when(env.getEmail()).thenReturn(emailConf);
-        when(emailConf.getVerificationTokenTtlSeconds()).thenReturn(86400L);
-        service = new EmailVerificationServiceImpl(cache, emailService, env);
+        when(emailConf.getVerificationTokenTtlSeconds()).thenReturn(TTL);
+        service = new EmailVerificationServiceImpl(cache, emailService, env, new OneTimeTokenServiceImpl(cache));
     }
 
-    // ─── initiateCheckoutStepUp ─────────────────────────────────────────────
-
-    @Test
-    void initiateCheckoutStepUp_storesTokenInVerificationStore() {
-        UUID userId = TestIds.uuid(2);
-
-        service.initiateCheckoutStepUp(userId, "buyer@example.com");
-
-        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
-        verify(cache).set(keyCaptor.capture(), eq(userId.toString()), eq(86400L));
-        assertTrue(keyCaptor.getValue().startsWith("email:verify:"));
-    }
-
-    @Test
-    void initiateCheckoutStepUp_sendsCheckoutEmailNotAccountVerification() {
-        UUID userId = TestIds.uuid(2);
-
-        service.initiateCheckoutStepUp(userId, "buyer@example.com");
-
-        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
-        verify(cache).set(keyCaptor.capture(), anyString(), anyLong());
-        String token = keyCaptor.getValue().substring("email:verify:".length());
-        verify(emailService).sendCheckoutVerificationEmail("buyer@example.com", token);
-        verify(emailService, never()).sendVerificationEmail(anyString(), anyString());
-    }
-
-    @Test
-    void initiateCheckoutStepUp_tokenIsConsumableForTheSameUser() {
-        UUID userId = TestIds.uuid(2);
-        service.initiateCheckoutStepUp(userId, "buyer@example.com");
-        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
-        verify(cache).set(keyCaptor.capture(), anyString(), anyLong());
-        when(cache.getAndDelete(keyCaptor.getValue())).thenReturn(userId.toString());
-
-        String token = keyCaptor.getValue().substring("email:verify:".length());
-        assertEquals(userId, service.consumeVerificationToken(token));
+    private String sentVerificationToken() {
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        verify(emailService).sendVerificationEmail(eq("user@example.com"), token.capture());
+        return token.getValue();
     }
 
     // ─── initiateVerification ────────────────────────────────────────────────
 
     @Test
-    void initiateVerification_storesUserIdInCacheWithConfiguredTtl() {
+    void initiateVerification_emailsASingleUseToken_storedOnlyHashed() {
         UUID userId = TestIds.uuid(1);
 
         service.initiateVerification(userId, "user@example.com");
 
-        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> valueCaptor = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<Long> ttlCaptor = ArgumentCaptor.forClass(Long.class);
-        verify(cache).set(keyCaptor.capture(), valueCaptor.capture(), ttlCaptor.capture());
-
-        assertTrue(keyCaptor.getValue().startsWith("email:verify:"));
-        assertEquals(userId.toString(), valueCaptor.getValue());
-        assertEquals(86400L, ttlCaptor.getValue());
+        String token = sentVerificationToken();
+        cache.keys().forEach(k -> assertFalse(k.contains(token), "raw token in key " + k));
+        assertEquals(userId, service.consumeVerificationToken(token));
     }
 
     @Test
-    void initiateVerification_sendsVerificationEmailToAddress() {
-        UUID userId = TestIds.uuid(1);
+    void token_isSingleUse_andTheSecondUseSaysSo() {
+        service.initiateVerification(TestIds.uuid(1), "user@example.com");
+        String token = sentVerificationToken();
 
-        service.initiateVerification(userId, "user@example.com");
+        service.consumeVerificationToken(token);
 
-        ArgumentCaptor<String> emailCaptor = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> tokenCaptor = ArgumentCaptor.forClass(String.class);
-        verify(emailService).sendVerificationEmail(emailCaptor.capture(), tokenCaptor.capture());
-
-        assertEquals("user@example.com", emailCaptor.getValue());
-        assertNotNull(tokenCaptor.getValue());
-    }
-
-    // ─── consumeVerificationToken ────────────────────────────────────────────
-
-    @Test
-    void consumeVerificationToken_nullToken_throwsBadRequest() {
-        assertThrows(BadRequestException.class,
-                () -> service.consumeVerificationToken(null));
+        assertThrows(TokenUsedException.class, () -> service.consumeVerificationToken(token));
     }
 
     @Test
-    void consumeVerificationToken_blankToken_throwsBadRequest() {
-        assertThrows(BadRequestException.class,
-                () -> service.consumeVerificationToken("   "));
+    void token_afterItsLifetime_isExpired() {
+        service.initiateVerification(TestIds.uuid(1), "user@example.com");
+        String token = sentVerificationToken();
+        clock.advance(Duration.ofSeconds(TTL + 1));
+
+        assertThrows(TokenExpiredException.class, () -> service.consumeVerificationToken(token));
     }
 
     @Test
-    void consumeVerificationToken_notInCache_throwsBadRequest() {
-        when(cache.getAndDelete(anyString())).thenReturn(null);
-
-        assertThrows(BadRequestException.class,
-                () -> service.consumeVerificationToken("nonexistent-token"));
+    void unknownNullOrBlankToken_isInvalid() {
+        assertThrows(TokenInvalidException.class, () -> service.consumeVerificationToken("never-issued"));
+        assertThrows(TokenInvalidException.class, () -> service.consumeVerificationToken(null));
+        assertThrows(TokenInvalidException.class, () -> service.consumeVerificationToken(" "));
     }
 
     @Test
-    void consumeVerificationToken_malformedUuid_throwsBadRequest() {
-        when(cache.getAndDelete(anyString())).thenReturn("not-a-uuid");
+    void tokenErrors_areBadRequests_soExistingCallersKeepWorking() {
+        // OrderServiceImpl's risk step-up catches RuntimeException; others catch BadRequest.
+        assertInstanceOf(BadRequestException.class,
+                assertThrows(RuntimeException.class, () -> service.consumeVerificationToken("x")));
+    }
 
-        assertThrows(BadRequestException.class,
-                () -> service.consumeVerificationToken("some-token"));
+    // ─── legacy raw-token links sent before the migration ────────────────────
+
+    @Test
+    void legacyRawTokenKey_isStillRedeemedOnce() {
+        UUID userId = TestIds.uuid(4);
+        cache.set(EmailVerificationServiceImpl.LEGACY_EMAIL_VERIFY_PREFIX + "legacy-uuid", userId.toString(), TTL);
+
+        assertEquals(userId, service.consumeVerificationToken("legacy-uuid"));
+        assertThrows(TokenInvalidException.class, () -> service.consumeVerificationToken("legacy-uuid"));
     }
 
     @Test
-    void consumeVerificationToken_validToken_returnsUserId() {
-        UUID userId = TestIds.uuid(7);
-        when(cache.getAndDelete("email:verify:valid-token")).thenReturn(userId.toString());
-
-        UUID result = service.consumeVerificationToken("valid-token");
-
-        assertEquals(userId, result);
+    void legacyMalformedSubject_isBadRequest() {
+        cache.set(EmailVerificationServiceImpl.LEGACY_EMAIL_VERIFY_PREFIX + "bad", "not-a-uuid", TTL);
+        assertThrows(BadRequestException.class, () -> service.consumeVerificationToken("bad"));
     }
 
+    // ─── checkout step-up shares the store ───────────────────────────────────
+
     @Test
-    void consumeVerificationToken_atomicallyDeletesToken() {
-        UUID userId = TestIds.uuid(3);
-        when(cache.getAndDelete("email:verify:tok")).thenReturn(userId.toString());
+    void initiateCheckoutStepUp_sendsCheckoutEmail_withATokenConsumableForTheSameUser() {
+        UUID userId = TestIds.uuid(2);
 
-        service.consumeVerificationToken("tok");
+        service.initiateCheckoutStepUp(userId, "buyer@example.com");
 
-        verify(cache).getAndDelete("email:verify:tok");
-        verify(cache, never()).get(anyString());
-        verify(cache, never()).delete(anyString());
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        verify(emailService).sendCheckoutVerificationEmail(eq("buyer@example.com"), token.capture());
+        verify(emailService, never()).sendVerificationEmail(anyString(), anyString());
+        assertEquals(userId, service.consumeVerificationToken(token.getValue()));
     }
 }

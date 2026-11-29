@@ -116,6 +116,25 @@ public interface TokenService {
     /** Revokes every session for a user (security reset, role change, suspension). */
     void revokeAllRefreshTokensForUser(UUID userId);
 
+    /** A signed-in session as shown to its owner. {@code sid} is not a credential. */
+    record SessionInfo(String sid, String userAgent, String ip, String deviceFingerprint,
+                       java.time.Instant createdAt, java.time.Instant lastUsedAt) {}
+
+    /** The user's live sessions, most recently used first. */
+    java.util.List<SessionInfo> listSessions(UUID userId);
+
+    /**
+     * Revokes {@code sid} only if it belongs to {@code userId}. Returns false (and changes
+     * nothing) for another user's or an unknown session, so callers can answer 404.
+     */
+    boolean revokeSessionOwnedBy(UUID userId, String sid);
+
+    /** Revokes every session of the user that was started from the given device. */
+    void revokeSessionsForDevice(UUID userId, String deviceFingerprint);
+
+    /** The {@code sid} claim of an access token, or null when it has none or cannot be read. */
+    String sessionIdOf(String accessToken);
+
     /**
      * Adds the access token to a short-lived blacklist so it cannot be re-used after
      * logout, even within its remaining TTL. Stored as a hash, never the raw token.

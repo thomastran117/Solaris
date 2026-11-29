@@ -9,7 +9,10 @@ import backend.models.core.UserDevice;
 import backend.repositories.UserDeviceRepository;
 import backend.repositories.UserRepository;
 import backend.services.intf.CacheService;
+import backend.exceptions.http.TokenInvalidException;
 import backend.services.intf.auth.DeviceService;
+import backend.services.intf.auth.OneTimeTokenService;
+import backend.services.intf.auth.TokenService;
 import backend.services.intf.support.EmailService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,24 +29,34 @@ import java.util.UUID;
 @Service
 public class DeviceServiceImpl implements DeviceService {
 
-    private static final String DEVICE_VERIFY_PREFIX = "device:verify:";
+    /**
+     * Raw-token keys written before tokens moved to {@link OneTimeTokenService}; redeemed as a
+     * fallback until they expire (DEVICE_VERIFICATION_TTL_SECONDS, ten minutes by default).
+     */
+    static final String LEGACY_DEVICE_VERIFY_PREFIX = "device:verify:";
 
     private final UserDeviceRepository userDeviceRepository;
     private final UserRepository userRepository;
     private final CacheService cache;
     private final EmailService emailService;
     private final EnvironmentSetting env;
+    private final OneTimeTokenService oneTimeTokens;
+    private final TokenService tokenService;
 
     public DeviceServiceImpl(UserDeviceRepository userDeviceRepository,
                              UserRepository userRepository,
                              CacheService cache,
                              EmailService emailService,
-                             EnvironmentSetting env) {
+                             EnvironmentSetting env,
+                             OneTimeTokenService oneTimeTokens,
+                             TokenService tokenService) {
         this.userDeviceRepository = userDeviceRepository;
         this.userRepository = userRepository;
         this.cache = cache;
         this.emailService = emailService;
         this.env = env;
+        this.oneTimeTokens = oneTimeTokens;
+        this.tokenService = tokenService;
     }
 
     @Override
@@ -98,9 +111,8 @@ public class DeviceServiceImpl implements DeviceService {
                 clientInfo.ip() + "|" +
                 clientInfo.userAgent();
 
-        String token = UUID.randomUUID().toString();
         long ttl = env.getEmail().getDeviceVerificationTokenTtlSeconds();
-        cache.set(DEVICE_VERIFY_PREFIX + token, payload, ttl);
+        String token = oneTimeTokens.issue(OneTimeTokenService.DEVICE_VERIFICATION, payload, ttl);
         emailService.sendDeviceVerificationEmail(email, token,
                 clientInfo.browser(), clientInfo.os(), clientInfo.ip());
     }
@@ -108,11 +120,14 @@ public class DeviceServiceImpl implements DeviceService {
     @Override
     public DeviceVerificationPayload consumeDeviceVerificationToken(String token) {
         if (token == null || token.isBlank()) {
-            throw new BadRequestException("Device verification token is required.");
+            throw new TokenInvalidException();
         }
-        String raw = cache.getAndDelete(DEVICE_VERIFY_PREFIX + token);
-        if (raw == null) {
-            throw new BadRequestException("Invalid or expired device verification token.");
+        String raw;
+        try {
+            raw = oneTimeTokens.consume(OneTimeTokenService.DEVICE_VERIFICATION, token);
+        } catch (TokenInvalidException e) {
+            raw = cache.getAndDelete(LEGACY_DEVICE_VERIFY_PREFIX + token);
+            if (raw == null) throw e;
         }
         String[] parts = raw.split("\\|", 7);
         if (parts.length != 7) {
@@ -148,5 +163,7 @@ public class DeviceServiceImpl implements DeviceService {
             throw new ResourceNotFoundException("Device not found.");
         }
         userDeviceRepository.deleteById(deviceId);
+        // A device that is no longer trusted must not stay signed in.
+        tokenService.revokeSessionsForDevice(userId, device.getFingerprint());
     }
 }

@@ -9,8 +9,11 @@ import backend.models.core.User;
 import backend.models.core.UserDevice;
 import backend.repositories.UserDeviceRepository;
 import backend.repositories.UserRepository;
-import backend.services.intf.CacheService;
+import backend.exceptions.http.TokenInvalidException;
+import backend.exceptions.http.TokenUsedException;
 import backend.services.intf.auth.DeviceService;
+import backend.services.intf.auth.TokenService;
+import backend.testutil.InMemoryCacheService;
 import backend.services.intf.support.EmailService;
 import backend.testutil.TestIds;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,7 +32,8 @@ class DeviceServiceImplTest {
 
     private UserDeviceRepository userDeviceRepository;
     private UserRepository userRepository;
-    private CacheService cache;
+    private InMemoryCacheService cache;
+    private TokenService tokenService;
     private EmailService emailService;
     private EnvironmentSetting env;
     private EnvironmentSetting.Email emailConf;
@@ -43,13 +47,15 @@ class DeviceServiceImplTest {
     void setUp() {
         userDeviceRepository = mock(UserDeviceRepository.class);
         userRepository = mock(UserRepository.class);
-        cache = mock(CacheService.class);
+        cache = new InMemoryCacheService();
+        tokenService = mock(TokenService.class);
         emailService = mock(EmailService.class);
         env = mock(EnvironmentSetting.class);
         emailConf = mock(EnvironmentSetting.Email.class);
         when(env.getEmail()).thenReturn(emailConf);
         when(emailConf.getDeviceVerificationTokenTtlSeconds()).thenReturn(600L);
-        service = new DeviceServiceImpl(userDeviceRepository, userRepository, cache, emailService, env);
+        service = new DeviceServiceImpl(userDeviceRepository, userRepository, cache, emailService, env,
+                new OneTimeTokenServiceImpl(cache), tokenService);
     }
 
     // ─── computeFingerprint ──────────────────────────────────────────────────
@@ -132,101 +138,63 @@ class DeviceServiceImplTest {
         assertEquals("1.2.3.4", saved.getLastIp());
     }
 
-    // ─── initiateDeviceVerification ──────────────────────────────────────────
+    // ─── device verification tokens ──────────────────────────────────────────
 
-    @Test
-    void initiateDeviceVerification_storesPayloadInCacheWithTtl() {
-        service.initiateDeviceVerification(TestIds.uuid(1), "user@example.com", CLIENT_INFO);
-
-        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> valueCaptor = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<Long> ttlCaptor = ArgumentCaptor.forClass(Long.class);
-        verify(cache).set(keyCaptor.capture(), valueCaptor.capture(), ttlCaptor.capture());
-
-        assertTrue(keyCaptor.getValue().startsWith("device:verify:"));
-        assertTrue(valueCaptor.getValue().contains(TestIds.uuid(1).toString()));
-        assertEquals(600L, ttlCaptor.getValue());
-    }
-
-    @Test
-    void initiateDeviceVerification_sendsDeviceVerificationEmail() {
-        service.initiateDeviceVerification(TestIds.uuid(1), "user@example.com", CLIENT_INFO);
-
-        verify(emailService).sendDeviceVerificationEmail(
-                eq("user@example.com"), anyString(),
+    private String sentDeviceToken() {
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        verify(emailService).sendDeviceVerificationEmail(eq("u@test.com"), token.capture(),
                 eq("Chrome"), eq("Windows"), eq("1.2.3.4"));
-    }
-
-    // ─── consumeDeviceVerificationToken ──────────────────────────────────────
-
-    @Test
-    void consumeDeviceVerificationToken_nullToken_throwsBadRequest() {
-        assertThrows(BadRequestException.class,
-                () -> service.consumeDeviceVerificationToken(null));
+        return token.getValue();
     }
 
     @Test
-    void consumeDeviceVerificationToken_blankToken_throwsBadRequest() {
-        assertThrows(BadRequestException.class,
-                () -> service.consumeDeviceVerificationToken("   "));
+    void deviceToken_roundTripsTheClientDetails_andIsStoredOnlyHashed() {
+        UUID userId = TestIds.uuid(1);
+        service.initiateDeviceVerification(userId, "u@test.com", CLIENT_INFO);
+        String token = sentDeviceToken();
+        cache.keys().forEach(k -> assertFalse(k.contains(token), "raw token in key " + k));
+
+        DeviceService.DeviceVerificationPayload payload = service.consumeDeviceVerificationToken(token);
+
+        assertEquals(userId, payload.userId());
+        assertEquals("Chrome", payload.browser());
+        assertEquals("Windows", payload.os());
+        assertEquals(DeviceType.DESKTOP, payload.deviceType());
+        assertEquals("1.2.3.4", payload.ip());
+        assertEquals(CLIENT_INFO.userAgent(), payload.userAgent());
     }
 
     @Test
-    void consumeDeviceVerificationToken_notInCache_throwsBadRequest() {
-        when(cache.getAndDelete(anyString())).thenReturn(null);
+    void deviceToken_isSingleUse() {
+        service.initiateDeviceVerification(TestIds.uuid(1), "u@test.com", CLIENT_INFO);
+        String token = sentDeviceToken();
+        service.consumeDeviceVerificationToken(token);
 
-        assertThrows(BadRequestException.class,
-                () -> service.consumeDeviceVerificationToken("no-such-token"));
+        assertThrows(TokenUsedException.class, () -> service.consumeDeviceVerificationToken(token));
     }
 
     @Test
-    void consumeDeviceVerificationToken_malformedPayload_throwsBadRequest() {
-        // Only 3 parts instead of 7
-        when(cache.getAndDelete(anyString())).thenReturn("a|b|c");
-
-        assertThrows(BadRequestException.class,
-                () -> service.consumeDeviceVerificationToken("tok"));
+    void consumeDeviceVerificationToken_nullBlankOrUnknown_isInvalid() {
+        assertThrows(TokenInvalidException.class, () -> service.consumeDeviceVerificationToken(null));
+        assertThrows(TokenInvalidException.class, () -> service.consumeDeviceVerificationToken(" "));
+        assertThrows(TokenInvalidException.class, () -> service.consumeDeviceVerificationToken("nope"));
     }
 
     @Test
-    void consumeDeviceVerificationToken_malformedUserId_throwsBadRequest() {
-        String payload = "not-a-uuid|fp|Chrome|Windows|DESKTOP|1.2.3.4|Mozilla/5.0";
-        when(cache.getAndDelete(anyString())).thenReturn(payload);
+    void legacyRawToken_isStillRedeemed() {
+        String payload = TestIds.uuid(1) + "|fp|Chrome|Windows|DESKTOP|1.2.3.4|UA";
+        cache.set(DeviceServiceImpl.LEGACY_DEVICE_VERIFY_PREFIX + "old", payload, 600);
 
-        assertThrows(BadRequestException.class,
-                () -> service.consumeDeviceVerificationToken("tok"));
+        assertEquals(TestIds.uuid(1), service.consumeDeviceVerificationToken("old").userId());
     }
 
     @Test
-    void consumeDeviceVerificationToken_validToken_returnsPayload() {
-        UUID userId = TestIds.uuid(5);
-        String fp = service.computeFingerprint(CLIENT_INFO.userAgent());
-        String payload = userId + "|" + fp + "|Chrome|Windows|DESKTOP|1.2.3.4|Mozilla/5.0";
-        when(cache.getAndDelete("device:verify:tok")).thenReturn(payload);
+    void malformedPayload_isBadRequest() {
+        cache.set(DeviceServiceImpl.LEGACY_DEVICE_VERIFY_PREFIX + "short", "a|b|c", 600);
+        cache.set(DeviceServiceImpl.LEGACY_DEVICE_VERIFY_PREFIX + "baduser", "nope|fp|C|W|DESKTOP|ip|ua", 600);
 
-        DeviceService.DeviceVerificationPayload result =
-                service.consumeDeviceVerificationToken("tok");
-
-        assertEquals(userId, result.userId());
-        assertEquals(fp, result.fingerprint());
-        assertEquals("Chrome", result.browser());
-        assertEquals("Windows", result.os());
-        assertEquals(DeviceType.DESKTOP, result.deviceType());
-        assertEquals("1.2.3.4", result.ip());
-        assertEquals("Mozilla/5.0", result.userAgent());
-    }
-
-    @Test
-    void consumeDeviceVerificationToken_atomicallyDeletesToken() {
-        UUID userId = TestIds.uuid(5);
-        String payload = userId + "|fp|Chrome|Windows|DESKTOP|1.2.3.4|Mozilla/5.0";
-        when(cache.getAndDelete("device:verify:tok")).thenReturn(payload);
-
-        service.consumeDeviceVerificationToken("tok");
-
-        verify(cache).getAndDelete("device:verify:tok");
-        verify(cache, never()).get(anyString());
-        verify(cache, never()).delete(anyString());
+        assertThrows(BadRequestException.class, () -> service.consumeDeviceVerificationToken("short"));
+        assertThrows(BadRequestException.class, () -> service.consumeDeviceVerificationToken("baduser"));
     }
 
     // ─── getDevicesForUser ───────────────────────────────────────────────────
@@ -250,11 +218,14 @@ class DeviceServiceImplTest {
         owner.setId(TestIds.uuid(1));
         UserDevice device = new UserDevice();
         device.setUser(owner);
+        device.setFingerprint("fp-laptop");
         when(userDeviceRepository.findById(TestIds.uuid(10))).thenReturn(Optional.of(device));
 
         service.removeDevice(TestIds.uuid(1), TestIds.uuid(10));
 
         verify(userDeviceRepository).deleteById(TestIds.uuid(10));
+        // An untrusted device must not stay signed in.
+        verify(tokenService).revokeSessionsForDevice(TestIds.uuid(1), "fp-laptop");
     }
 
     @Test

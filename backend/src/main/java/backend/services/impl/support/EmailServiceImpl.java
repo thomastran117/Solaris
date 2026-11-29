@@ -39,6 +39,11 @@ public class EmailServiceImpl implements EmailService {
     }
 
     @Override
+    public void sendPasswordResetEmail(String toEmail, String token, long expiresInMinutes) {
+        publish(new EmailEvent.PasswordResetEmail(toEmail, token, expiresInMinutes));
+    }
+
+    @Override
     public void sendDeviceVerificationEmail(String toEmail, String token,
                                             String browser, String os, String ip) {
         publish(new EmailEvent.DeviceVerificationEmail(toEmail, token, browser, os, ip));

@@ -382,6 +382,51 @@ public class TokenServiceImpl implements TokenService {
         revokeAllSessions(userId, null);
     }
 
+    @Override
+    public List<SessionInfo> listSessions(UUID userId) {
+        List<SessionInfo> sessions = new ArrayList<>();
+        for (String sid : cache.setMembers(REFRESH_USER_SET_PREFIX + userId)) {
+            StoredSession s = readSession(sid);
+            if (s == null || !userId.toString().equals(s.userId())) {
+                continue; // expired or revoked; the set entry is stale
+            }
+            sessions.add(new SessionInfo(sid, s.userAgent(), s.ip(), s.deviceFingerprint(),
+                    java.time.Instant.ofEpochMilli(s.createdAt()),
+                    java.time.Instant.ofEpochMilli(s.lastUsedAt())));
+        }
+        sessions.sort(Comparator.comparing(SessionInfo::lastUsedAt).reversed());
+        return sessions;
+    }
+
+    @Override
+    public boolean revokeSessionOwnedBy(UUID userId, String sid) {
+        if (sid == null || sid.isBlank()) return false;
+        StoredSession s = readSession(sid);
+        if (s == null || !userId.toString().equals(s.userId())) return false;
+        revokeSession(sid);
+        return true;
+    }
+
+    @Override
+    public void revokeSessionsForDevice(UUID userId, String deviceFingerprint) {
+        if (deviceFingerprint == null) return;
+        for (SessionInfo session : listSessions(userId)) {
+            if (deviceFingerprint.equals(session.deviceFingerprint())) {
+                revokeSession(session.sid());
+            }
+        }
+    }
+
+    @Override
+    public String sessionIdOf(String accessToken) {
+        if (accessToken == null || accessToken.isBlank()) return null;
+        try {
+            return getAllClaimsFromToken(accessToken).get(SID_CLAIM, String.class);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     // ---------------------------------------------------------------- blacklist
 
     @Override

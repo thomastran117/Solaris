@@ -64,7 +64,8 @@ class AuthLoginIT extends AbstractIntegrationIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("User-Agent", TEST_USER_AGENT)
                         .content(loginBody("pending@example.com", PASSWORD)))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("ACCOUNT_PENDING_VERIFICATION"));
     }
 
     @Test
@@ -75,7 +76,8 @@ class AuthLoginIT extends AbstractIntegrationIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("User-Agent", TEST_USER_AGENT)
                         .content(loginBody("suspended@example.com", PASSWORD)))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("ACCOUNT_SUSPENDED"));
     }
 
     // ── Bean validation ───────────────────────────────────────────────────────
@@ -141,6 +143,9 @@ class AuthLoginIT extends AbstractIntegrationIT {
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("User-Agent", TEST_USER_AGENT)
                         .content(loginBody(email, PASSWORD)))
-                .andExpect(status().isTooManyRequests());
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.error.code").value("ACCOUNT_LOCKED"))
+                .andExpect(jsonPath("$.error.details.retryAfterSeconds").isNumber())
+                .andExpect(header().exists("Retry-After"));
     }
 }

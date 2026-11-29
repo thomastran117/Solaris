@@ -27,6 +27,9 @@ public interface EmailService {
      */
     void sendCheckoutVerificationEmail(String toEmail, String token);
 
+    /** Sends a single-use password reset link valid for {@code expiresInMinutes}. */
+    void sendPasswordResetEmail(String toEmail, String token, long expiresInMinutes);
+
     /**
      * Sends a device verification email showing the browser, OS, and IP of the unrecognised
      * login attempt. The send is executed asynchronously with exponential backoff retries.

@@ -1,6 +1,6 @@
 package backend.dtos.requests;
 
-import backend.dtos.requests.auth.ChangePasswordRequest;
+import backend.dtos.requests.auth.ResetPasswordRequest;
 import backend.dtos.requests.auth.LoginRequest;
 import backend.dtos.requests.auth.SignupRequest;
 import org.junit.jupiter.api.Test;
@@ -76,30 +76,30 @@ class DtoValidation_AuthTest extends AbstractDtoValidationTest {
         assertViolation(new SignupRequest("u@e.com", "Password1!", ""), "captcha");
     }
 
-    // ─── ChangePasswordRequest ────────────────────────────────────────────────
+    // ─── ResetPasswordRequest ────────────────────────────────────────────────
 
     @Test
     void changePasswordRequest_valid_noViolations() {
-        assertValid(new ChangePasswordRequest("reset-token-123", "NewPass1!"));
+        assertValid(new ResetPasswordRequest("reset-token-123", "NewPass1!"));
     }
 
     @Test
     void changePasswordRequest_blankToken_violation() {
-        assertViolation(new ChangePasswordRequest("", "NewPass1!"), "token");
+        assertViolation(new ResetPasswordRequest("", "NewPass1!"), "token");
     }
 
     @Test
     void changePasswordRequest_weakPassword_tooShort_violation() {
-        assertViolation(new ChangePasswordRequest("token", "Ab1!"), "password");
+        assertViolation(new ResetPasswordRequest("token", "Ab1!"), "password");
     }
 
     @Test
     void changePasswordRequest_weakPassword_noUppercase_violation() {
-        assertViolation(new ChangePasswordRequest("token", "newpass1!"), "password");
+        assertViolation(new ResetPasswordRequest("token", "newpass1!"), "password");
     }
 
     @Test
     void changePasswordRequest_weakPassword_noSpecialChar_violation() {
-        assertViolation(new ChangePasswordRequest("token", "NewPass12"), "password");
+        assertViolation(new ResetPasswordRequest("token", "NewPass12"), "password");
     }
 }

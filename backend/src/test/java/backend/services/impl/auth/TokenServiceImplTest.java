@@ -425,6 +425,71 @@ class TokenServiceImplTest {
         }
     }
 
+    // ─── session listing and targeted revocation ─────────────────────────────
+
+    @Nested
+    class Listing {
+
+        @Test
+        void listSessions_returnsLiveSessions_mostRecentFirst() {
+            IssuedSession older = service.startSession(USER, "USER", "u@test.com", CLIENT);
+            clock.advance(Duration.ofMinutes(1));
+            IssuedSession newer = service.startSession(USER, "USER", "u@test.com",
+                    new SessionClient("fp-2", "Firefox", "198.51.100.7"));
+            service.startSession(TestIds.uuid(2), "USER", "o@test.com", CLIENT);
+
+            var sessions = service.listSessions(USER);
+
+            assertEquals(2, sessions.size());
+            assertEquals(newer.sid(), sessions.get(0).sid());
+            assertEquals("Firefox", sessions.get(0).userAgent());
+            assertEquals("198.51.100.7", sessions.get(0).ip());
+            assertEquals(older.sid(), sessions.get(1).sid());
+        }
+
+        @Test
+        void listSessions_skipsRevokedSessions() {
+            IssuedSession s = service.startSession(USER, "USER", "u@test.com", CLIENT);
+            service.revokeSession(s.sid());
+            assertTrue(service.listSessions(USER).isEmpty());
+        }
+
+        @Test
+        void revokeSessionOwnedBy_onlyRevokesTheOwnersSession() {
+            IssuedSession mine = service.startSession(USER, "USER", "u@test.com", CLIENT);
+
+            assertFalse(service.revokeSessionOwnedBy(TestIds.uuid(2), mine.sid()));
+            assertNotNull(service.authenticateAccessToken(mine.accessToken()));
+
+            assertTrue(service.revokeSessionOwnedBy(USER, mine.sid()));
+            assertNull(service.authenticateAccessToken(mine.accessToken()));
+            assertFalse(service.revokeSessionOwnedBy(USER, "unknown"));
+            assertFalse(service.revokeSessionOwnedBy(USER, null));
+        }
+
+        @Test
+        void revokeSessionsForDevice_revokesOnlyThatDevicesSessions() {
+            IssuedSession laptop = service.startSession(USER, "USER", "u@test.com", CLIENT);
+            IssuedSession phone = service.startSession(USER, "USER", "u@test.com",
+                    new SessionClient("fp-phone", "Mobile", "203.0.113.10"));
+
+            service.revokeSessionsForDevice(USER, "fp-1");
+
+            assertNull(service.authenticateAccessToken(laptop.accessToken()));
+            assertNotNull(service.authenticateAccessToken(phone.accessToken()));
+            service.revokeSessionsForDevice(USER, null); // no-op
+        }
+
+        @Test
+        void sessionIdOf_readsTheSidClaim() {
+            IssuedSession s = service.startSession(USER, "USER", "u@test.com", CLIENT);
+            assertEquals(s.sid(), service.sessionIdOf(s.accessToken()));
+            assertNull(service.sessionIdOf(service.generateAccessToken(USER, "USER", "u@test.com")));
+            assertNull(service.sessionIdOf("garbage"));
+            assertNull(service.sessionIdOf(null));
+        }
+    }
+
     // ─── validateJwtSecret (startup guard) ───────────────────────────────────
 
     @Test

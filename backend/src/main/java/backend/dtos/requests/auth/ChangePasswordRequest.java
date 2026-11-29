@@ -2,17 +2,14 @@ package backend.dtos.requests.auth;
 
 import backend.annotations.strongPassword.StrongPassword;
 import jakarta.validation.constraints.NotEmpty;
-import lombok.AllArgsConstructor;
-import lombok.Getter;
-import lombok.Setter;
+import jakarta.validation.constraints.Size;
 
-@Getter
-@Setter
-@AllArgsConstructor
-public class ChangePasswordRequest {
-    @NotEmpty(message = "Token cannot be empty")
-    private String token;  
+/** Body of {@code POST /auth/password/change} (signed in). */
+public record ChangePasswordRequest(
+        @NotEmpty(message = "Current password cannot be empty")
+        @Size(max = 256, message = "Current password is too long")
+        String currentPassword,
 
-    @StrongPassword(minLength = 8)
-    private String password;
-}
+        @StrongPassword(minLength = 8)
+        String newPassword
+) {}

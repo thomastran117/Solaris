@@ -427,6 +427,22 @@ public class EnvironmentSetting {
 
             public int getLockoutDurationSeconds() { return lockoutDurationSeconds; }
             public void setLockoutDurationSeconds(int v) { lockoutDurationSeconds = Math.max(60, v); }
+
+            /** Verification resend and forgot-password requests per IP per window. */
+            private int accountRecoveryPerIpLimit = 5;
+            /** Verification resend and forgot-password requests per email per window (limits email bombing). */
+            private int accountRecoveryPerEmailLimit = 3;
+            /** Password changes and resets per IP (or per user) per window. */
+            private int passwordChangePerLimit = 5;
+
+            public int getAccountRecoveryPerIpLimit() { return accountRecoveryPerIpLimit; }
+            public void setAccountRecoveryPerIpLimit(int v) { accountRecoveryPerIpLimit = Math.max(1, v); }
+
+            public int getAccountRecoveryPerEmailLimit() { return accountRecoveryPerEmailLimit; }
+            public void setAccountRecoveryPerEmailLimit(int v) { accountRecoveryPerEmailLimit = Math.max(1, v); }
+
+            public int getPasswordChangePerLimit() { return passwordChangePerLimit; }
+            public void setPasswordChangePerLimit(int v) { passwordChangePerLimit = Math.max(1, v); }
         }
     }
 
@@ -1118,6 +1134,16 @@ public class EnvironmentSetting {
         }
 
         private long deviceVerificationTokenTtlSeconds = 600;
+        /** Lifetime of a password-reset link. Short: the link grants account takeover. */
+        private long passwordResetTokenTtlSeconds = 1_800;
+
+        public long getPasswordResetTokenTtlSeconds() {
+            return passwordResetTokenTtlSeconds > 0 ? passwordResetTokenTtlSeconds : 1_800;
+        }
+
+        public void setPasswordResetTokenTtlSeconds(long passwordResetTokenTtlSeconds) {
+            this.passwordResetTokenTtlSeconds = Math.max(300, Math.min(86_400, passwordResetTokenTtlSeconds));
+        }
 
         public long getDeviceVerificationTokenTtlSeconds() {
             return deviceVerificationTokenTtlSeconds > 0 ? deviceVerificationTokenTtlSeconds : 600;
