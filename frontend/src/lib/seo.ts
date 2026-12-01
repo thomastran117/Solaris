@@ -29,9 +29,12 @@ export function catalogCanonical(path: string, p: CatalogUrlParams): string {
   return s ? `${path}?${s}` : path;
 }
 
-/** Free-text searches and price filters produce near-duplicate pages; keep them out of the index. */
+/**
+ * Free-text searches, price and availability filters produce near-duplicate (and, for
+ * in-stock, fast-changing) pages; keep them out of the index.
+ */
 export function isCatalogIndexable(p: CatalogUrlParams): boolean {
-  return !p.q && !p.minPrice && !p.maxPrice;
+  return !p.q && !p.minPrice && !p.maxPrice && !p.inStock;
 }
 
 /**

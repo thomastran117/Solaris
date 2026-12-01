@@ -20,6 +20,8 @@ export interface CatalogUrlParams {
   sort: CatalogSortField;
   direction: "asc" | "desc";
   page: number;
+  /** Only products that can be bought now (`?inStock=true`). */
+  inStock: boolean;
 }
 
 type ParamSource =
@@ -37,6 +39,19 @@ function reader(source: ParamSource): (name: string) => string | null {
   };
 }
 
+/** A non-negative amount with at most two decimals; the backend rejects anything else. */
+const PRICE_PATTERN = /^\d{1,9}(\.\d{1,2})?$/;
+
+/**
+ * A hand-edited or stale link can carry `minPrice=abc` or `-5`. Sending that would turn
+ * the whole page into a 400, so unusable bounds are dropped instead.
+ */
+export function parsePriceParam(raw: string | null): string | null {
+  if (raw == null) return null;
+  const trimmed = raw.trim();
+  return PRICE_PATTERN.test(trimmed) ? trimmed : null;
+}
+
 /**
  * Parses catalog filters from `useSearchParams()` in the browser or from a page's
  * awaited `searchParams` prop on the server, with identical results for both.
@@ -44,15 +59,26 @@ function reader(source: ParamSource): (name: string) => string | null {
 export function parseCatalogUrlParams(source: ParamSource): CatalogUrlParams {
   const get = reader(source);
   const rawPage = Number(get("page") ?? "0");
+  let minPrice = parsePriceParam(get("minPrice"));
+  let maxPrice = parsePriceParam(get("maxPrice"));
+  // A reversed range would match nothing (and the backend rejects it); read it as intended.
+  if (
+    minPrice != null &&
+    maxPrice != null &&
+    Number(minPrice) > Number(maxPrice)
+  ) {
+    [minPrice, maxPrice] = [maxPrice, minPrice];
+  }
   return {
     q: get("q") ?? "",
     category: get("category"),
     brand: get("brand"),
-    minPrice: get("minPrice"),
-    maxPrice: get("maxPrice"),
+    minPrice,
+    maxPrice,
     sort: parseCatalogSort(get("sort")),
     direction: get("direction") === "asc" ? "asc" : "desc",
     page: Number.isFinite(rawPage) && rawPage >= 0 ? Math.floor(rawPage) : 0,
+    inStock: get("inStock") === "true",
   };
 }
 
@@ -64,6 +90,11 @@ export function parseCatalogUrlParams(source: ParamSource): CatalogUrlParams {
 export const DEFAULT_CATALOG_PARAMS: CatalogUrlParams = parseCatalogUrlParams(
   {}
 );
+
+/** Whether any narrowing filter (not the query, sort or page) is active. */
+export function hasCatalogFilters(p: CatalogUrlParams): boolean {
+  return !!(p.category || p.brand || p.minPrice || p.maxPrice || p.inStock);
+}
 
 /** The catalog search request for the given URL filters. */
 export function catalogSearchRequest(p: CatalogUrlParams): CatalogSearchParams {
@@ -77,6 +108,7 @@ export function catalogSearchRequest(p: CatalogUrlParams): CatalogSearchParams {
     direction: p.direction,
     page: p.page,
     size: CATALOG_PAGE_SIZE,
+    inStock: p.inStock || undefined,
   };
 }
 
@@ -91,5 +123,6 @@ export function catalogKeyParts(p: CatalogUrlParams) {
     p.sort,
     p.direction,
     p.page,
+    p.inStock,
   ] as const;
 }

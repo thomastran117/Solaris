@@ -1,6 +1,10 @@
 import api from "../api";
 import type { AvailabilityEstimate } from "../types/availability";
-import type { CatalogSearchResponse, CatalogSortField, SearchSuggestionsResponse } from "../types/search";
+import type {
+  CatalogSearchResponse,
+  CatalogSortField,
+  SearchSuggestionsResponse,
+} from "../types/search";
 
 /**
  * Type matches backend ProductRuleType. UI may key off the value to swap iconography
@@ -25,6 +29,25 @@ export interface ActivePromotionSummary {
   endDate: string | null;
 }
 
+/** A purchasable variant of a catalog product, as `ProductVariantResponse` sends it. */
+export interface CatalogVariant {
+  id: string;
+  sku: string | null;
+  price: number;
+  compareAtPrice: number | null;
+  stock: number | null;
+  lowStockThreshold: number | null;
+  purchasable: boolean;
+  backorderEnabled?: boolean;
+  preorderEnabled: boolean;
+  preorderExpectedDate: string | null;
+  option1: string | null;
+  option2: string | null;
+  option3: string | null;
+  variantTitle: string | null;
+  displayOrder: number;
+}
+
 export interface CatalogProduct {
   id: string;
   companyId: string;
@@ -43,13 +66,13 @@ export interface CatalogProduct {
   tags: string | null;
   thumbnailUrl: string | null;
   images: { id: string; imageUrl: string; displayOrder: number }[];
-  variants: { id: string; sku: string | null; price: number; stock: number | null; purchasable: boolean; preorderEnabled: boolean; preorderExpectedDate: string | null; option1: string | null; option2: string | null; option3: string | null }[];
+  variants: CatalogVariant[];
   stock: number | null;
   status: string;
-  scheduledPublishAt: string | null;
-  publishedAt: string | null;
   featured: boolean;
   purchasable: boolean;
+  /** False for products hidden from browse/search (still buyable by direct link). */
+  listed: boolean;
   preorderEnabled: boolean;
   preorderExpectedDate: string | null;
   createdAt: string;
@@ -91,9 +114,17 @@ export interface CatalogSearchParams {
   size?: number;
   sort?: CatalogSortField;
   direction?: "asc" | "desc";
+  /** Only products that can be bought now. */
+  inStock?: boolean;
 }
 
-export type AdminProductStatus = "DRAFT" | "ACTIVE" | "SCHEDULED" | "INACTIVE" | "DISCONTINUED" | "ARCHIVED";
+export type AdminProductStatus =
+  | "DRAFT"
+  | "ACTIVE"
+  | "SCHEDULED"
+  | "INACTIVE"
+  | "DISCONTINUED"
+  | "ARCHIVED";
 
 /**
  * Admin/vendor view of a product. Shape mirrors backend ProductResponse, which is a
@@ -341,8 +372,15 @@ export const adminProductsApi = {
   create: (companyId: string, payload: AdminProductWritePayload) =>
     api.post<AdminProduct>(`/companies/${companyId}/products`, payload),
 
-  update: (companyId: string, productId: string, payload: AdminProductWritePayload) =>
-    api.patch<AdminProduct>(`/companies/${companyId}/products/${productId}`, payload),
+  update: (
+    companyId: string,
+    productId: string,
+    payload: AdminProductWritePayload
+  ) =>
+    api.patch<AdminProduct>(
+      `/companies/${companyId}/products/${productId}`,
+      payload
+    ),
 
   remove: (companyId: string, productId: string) =>
     api.delete<void>(`/companies/${companyId}/products/${productId}`),
@@ -357,47 +395,97 @@ export const adminProductsApi = {
       { params }
     ),
 
-  revertChanges: (companyId: string, productId: string, payload: RevertProductChangesPayload) =>
-    api.post<AdminProduct>(`/companies/${companyId}/products/${productId}/revert`, payload),
+  revertChanges: (
+    companyId: string,
+    productId: string,
+    payload: RevertProductChangesPayload
+  ) =>
+    api.post<AdminProduct>(
+      `/companies/${companyId}/products/${productId}/revert`,
+      payload
+    ),
 
   duplicate: (companyId: string, productId: string) =>
-    api.post<AdminProduct>(`/companies/${companyId}/products/${productId}/duplicate`),
+    api.post<AdminProduct>(
+      `/companies/${companyId}/products/${productId}/duplicate`
+    ),
 
   batchDelete: (companyId: string, ids: string[]) =>
     api.post<void>(`/companies/${companyId}/products/batch-delete`, { ids }),
 
   batchUpdate: (companyId: string, payload: BatchUpdateProductsPayload) =>
-    api.post<AdminProduct[]>(`/companies/${companyId}/products/batch-update`, payload),
+    api.post<AdminProduct[]>(
+      `/companies/${companyId}/products/batch-update`,
+      payload
+    ),
 
   getImages: (companyId: string, productId: string) =>
-    api.get<AdminProductImage[]>(`/companies/${companyId}/products/${productId}/images`),
+    api.get<AdminProductImage[]>(
+      `/companies/${companyId}/products/${productId}/images`
+    ),
 
   addImage: (companyId: string, productId: string, imageUrl: string) =>
-    api.post<AdminProductImage>(`/companies/${companyId}/products/${productId}/images`, { imageUrl }),
+    api.post<AdminProductImage>(
+      `/companies/${companyId}/products/${productId}/images`,
+      { imageUrl }
+    ),
 
   deleteImage: (companyId: string, productId: string, imageId: string) =>
-    api.delete<void>(`/companies/${companyId}/products/${productId}/images/${imageId}`),
+    api.delete<void>(
+      `/companies/${companyId}/products/${productId}/images/${imageId}`
+    ),
 
   reorderImages: (companyId: string, productId: string, imageIds: string[]) =>
-    api.patch<AdminProductImage[]>(`/companies/${companyId}/products/${productId}/images/reorder`, { imageIds }),
+    api.patch<AdminProductImage[]>(
+      `/companies/${companyId}/products/${productId}/images/reorder`,
+      { imageIds }
+    ),
 
   getVariants: (companyId: string, productId: string) =>
-    api.get<AdminProductVariant[]>(`/companies/${companyId}/products/${productId}/variants`),
+    api.get<AdminProductVariant[]>(
+      `/companies/${companyId}/products/${productId}/variants`
+    ),
 
-  createVariant: (companyId: string, productId: string, payload: CreateVariantPayload) =>
-    api.post<AdminProductVariant>(`/companies/${companyId}/products/${productId}/variants`, payload),
+  createVariant: (
+    companyId: string,
+    productId: string,
+    payload: CreateVariantPayload
+  ) =>
+    api.post<AdminProductVariant>(
+      `/companies/${companyId}/products/${productId}/variants`,
+      payload
+    ),
 
-  updateVariant: (companyId: string, productId: string, variantId: string, payload: UpdateVariantPayload) =>
-    api.patch<AdminProductVariant>(`/companies/${companyId}/products/${productId}/variants/${variantId}`, payload),
+  updateVariant: (
+    companyId: string,
+    productId: string,
+    variantId: string,
+    payload: UpdateVariantPayload
+  ) =>
+    api.patch<AdminProductVariant>(
+      `/companies/${companyId}/products/${productId}/variants/${variantId}`,
+      payload
+    ),
 
   deleteVariant: (companyId: string, productId: string, variantId: string) =>
-    api.delete<void>(`/companies/${companyId}/products/${productId}/variants/${variantId}`),
+    api.delete<void>(
+      `/companies/${companyId}/products/${productId}/variants/${variantId}`
+    ),
 
   getAttributes: (companyId: string, productId: string) =>
-    api.get<AdminProductAttribute[]>(`/companies/${companyId}/products/${productId}/attributes`),
+    api.get<AdminProductAttribute[]>(
+      `/companies/${companyId}/products/${productId}/attributes`
+    ),
 
-  setAttributes: (companyId: string, productId: string, attributes: { name: string; value: string }[]) =>
-    api.put<AdminProductAttribute[]>(`/companies/${companyId}/products/${productId}/attributes`, { attributes }),
+  setAttributes: (
+    companyId: string,
+    productId: string,
+    attributes: { name: string; value: string }[]
+  ) =>
+    api.put<AdminProductAttribute[]>(
+      `/companies/${companyId}/products/${productId}/attributes`,
+      { attributes }
+    ),
 };
 
 export const adminBundlesApi = {
@@ -411,18 +499,31 @@ export const adminBundlesApi = {
     api.post<void>(`/companies/${companyId}/bundles/batch-delete`, { ids }),
 
   batchUpdate: (companyId: string, payload: BatchUpdateBundlesPayload) =>
-    api.post<AdminBundle[]>(`/companies/${companyId}/bundles/batch-update`, payload),
+    api.post<AdminBundle[]>(
+      `/companies/${companyId}/bundles/batch-update`,
+      payload
+    ),
 };
 
 export const adminMerchandisingApi = {
   /** Update a product's pin/boost without touching the rest of the catalog fields. */
-  update: (companyId: string, productId: string, payload: UpdateProductMerchandisingPayload) =>
-    api.patch<AdminProduct>(`/companies/${companyId}/products/${productId}/merchandising`, payload),
+  update: (
+    companyId: string,
+    productId: string,
+    payload: UpdateProductMerchandisingPayload
+  ) =>
+    api.patch<AdminProduct>(
+      `/companies/${companyId}/products/${productId}/merchandising`,
+      payload
+    ),
 };
 
 export const catalogApi = {
   search: (marketplaceId: string, params: CatalogSearchParams = {}) =>
-    api.get<CatalogSearchResponse>(`/marketplaces/${marketplaceId}/catalog/products`, { params }),
+    api.get<CatalogSearchResponse>(
+      `/marketplaces/${marketplaceId}/catalog/products`,
+      { params }
+    ),
 
   getSuggestions: (marketplaceId: string, q: string, limit = 8) =>
     api.get<SearchSuggestionsResponse>(
@@ -431,10 +532,14 @@ export const catalogApi = {
     ),
 
   getProduct: (marketplaceId: string, productId: string) =>
-    api.get<CatalogProduct>(`/marketplaces/${marketplaceId}/catalog/products/${productId}`),
+    api.get<CatalogProduct>(
+      `/marketplaces/${marketplaceId}/catalog/products/${productId}`
+    ),
 
   getVendorStorefront: (marketplaceId: string, vendorId: string) =>
-    api.get<VendorStorefront>(`/marketplaces/${marketplaceId}/catalog/vendors/${vendorId}/storefront`),
+    api.get<VendorStorefront>(
+      `/marketplaces/${marketplaceId}/catalog/vendors/${vendorId}/storefront`
+    ),
 
   getAvailability: (
     marketplaceId: string,
@@ -448,7 +553,9 @@ export const catalogApi = {
 
   /** ES-backed search scoped to a single company's storefront at /c/:id. */
   companyCatalogSearch: (companyId: string, params: CatalogSearchParams = {}) =>
-    api.get<CatalogSearchResponse>(`/companies/${companyId}/catalog/search`, { params }),
+    api.get<CatalogSearchResponse>(`/companies/${companyId}/catalog/search`, {
+      params,
+    }),
 
   getCompanySuggestions: (companyId: string, q: string, limit = 8) =>
     api.get<SearchSuggestionsResponse>(
@@ -456,6 +563,12 @@ export const catalogApi = {
       { params: { q, limit } }
     ),
 
-  getFeed: (marketplaceId: string, params: { page?: number; size?: number } = {}) =>
-    api.get<CatalogPagedResponse>(`/marketplaces/${marketplaceId}/catalog/feed`, { params }),
+  getFeed: (
+    marketplaceId: string,
+    params: { page?: number; size?: number } = {}
+  ) =>
+    api.get<CatalogPagedResponse>(
+      `/marketplaces/${marketplaceId}/catalog/feed`,
+      { params }
+    ),
 };

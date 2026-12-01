@@ -37,7 +37,7 @@ describe("SiteHeader", () => {
   it("searches from the header", async () => {
     const user = userEvent.setup();
     renderWithProviders(<SiteHeader />);
-    const [box] = screen.getAllByRole("searchbox", { name: "Search products" });
+    const [box] = screen.getAllByRole("combobox", { name: "Search products" });
     await user.type(box, "desk lamp{Enter}");
     expect(mockRouter.push).toHaveBeenCalledWith("/browse?q=desk%20lamp");
   });

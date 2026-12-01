@@ -7,25 +7,22 @@ import { useSetSearchParams } from "../components/navigation/useSetSearchParams"
 import { useSelector } from "react-redux";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import {
-  SlidersHorizontal,
-  X,
-  ChevronLeft,
-  ChevronRight,
-  ShoppingBag,
-} from "lucide-react";
+import { SlidersHorizontal, X, ChevronLeft } from "lucide-react";
 import { catalogApi } from "../api/catalog";
 import SearchBar from "../components/search/SearchBar";
 import FacetPanel, {
+  EMPTY_FACET_SELECTION,
   type FacetSelection,
 } from "../components/search/FacetPanel";
-import ProductCard from "../components/product/ProductCard";
+import CatalogResults from "../components/search/CatalogResults";
 import { selectActiveMarketplaceId } from "../stores/marketplaceSlice";
 import type { SearchFacets } from "../types/search";
 import { useAnims } from "../hooks/useAnims";
 import { formatCount } from "../lib/format";
 import {
+  CATALOG_PAGE_SIZE,
   catalogSearchRequest,
+  hasCatalogFilters,
   parseCatalogUrlParams,
 } from "../lib/catalogParams";
 import { catalogKeys } from "../api/keys";
@@ -40,11 +37,32 @@ const EMPTY_FACETS: SearchFacets = {
   priceRanges: [],
 };
 
+function FilterChip({
+  label,
+  onRemove,
+}: {
+  label: string;
+  onRemove: () => void;
+}) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs rounded-full border border-primary/40 bg-primary/10 px-3 py-1 text-foreground">
+      {label}
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove filter ${label}`}
+      >
+        <X className="w-3 h-3" aria-hidden />
+      </button>
+    </span>
+  );
+}
+
 export default function BrowsePage() {
   const searchParams = useSearchParams();
   const setSearchParams = useSetSearchParams();
   const marketplaceId = useSelector(selectActiveMarketplaceId);
-  const { fadeInUp, stagger } = useAnims();
+  const { fadeInUp } = useAnims();
 
   // Shared with the server page so prefetched data lands on the same query key.
   const urlParams = parseCatalogUrlParams(searchParams);
@@ -57,6 +75,7 @@ export default function BrowsePage() {
     sort: sortParam,
     direction: directionParam,
     page: pageParam,
+    inStock: inStockParam,
   } = urlParams;
 
   const [mobileFacetsOpen, setMobileFacetsOpen] = useState(false);
@@ -66,8 +85,14 @@ export default function BrowsePage() {
     brand: brandParam,
     minPrice: minPriceParam ? Number(minPriceParam) : null,
     maxPrice: maxPriceParam ? Number(maxPriceParam) : null,
+    inStock: inStockParam,
   };
 
+  /**
+   * Applies filter changes and returns to the first page. Each discrete change is a history
+   * entry (Back undoes it); every filter lives in the URL, so a refresh or a shared link
+   * restores the same results.
+   */
   function updateParams(updates: Record<string, string | null>) {
     const next = new URLSearchParams(searchParams);
     for (const [k, v] of Object.entries(updates)) {
@@ -75,7 +100,7 @@ export default function BrowsePage() {
       else next.set(k, v);
     }
     next.set("page", "0");
-    setSearchParams(next, { replace: true });
+    setSearchParams(next);
   }
 
   function handleSearch(newQ: string) {
@@ -88,6 +113,7 @@ export default function BrowsePage() {
       brand: sel.brand,
       minPrice: sel.minPrice != null ? String(sel.minPrice) : null,
       maxPrice: sel.maxPrice != null ? String(sel.maxPrice) : null,
+      inStock: sel.inStock ? "true" : null,
     });
     setMobileFacetsOpen(false);
   }
@@ -100,18 +126,17 @@ export default function BrowsePage() {
   function handlePage(next: number) {
     const p = new URLSearchParams(searchParams);
     p.set("page", String(next));
-    setSearchParams(p, { replace: true });
+    setSearchParams(p);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  const queryEnabled = !!marketplaceId;
   const searchResult = useQuery({
     queryKey: catalogKeys.browse(marketplaceId, urlParams),
     queryFn: () =>
       catalogApi
         .search(marketplaceId!, catalogSearchRequest(urlParams))
         .then((r) => r.data),
-    enabled: queryEnabled,
+    enabled: !!marketplaceId,
     placeholderData: (prev) => prev,
   });
 
@@ -120,15 +145,12 @@ export default function BrowsePage() {
   const products = data?.items ?? [];
   const totalPages = data?.totalPages ?? 0;
   const totalElements = data?.totalElements ?? 0;
+  // With placeholderData a failed search would otherwise keep showing the previous filters'
+  // results; the error state (with its own retry spinner) replaces them instead.
+  const showError = searchResult.isError;
 
   const selectedSortIndex = selectedCatalogSortIndex(sortParam, directionParam);
-
-  const hasActiveFilters = !!(
-    categoryParam ||
-    brandParam ||
-    minPriceParam ||
-    maxPriceParam
-  );
+  const hasActiveFilters = hasCatalogFilters(urlParams);
 
   if (!marketplaceId) {
     return (
@@ -154,17 +176,11 @@ export default function BrowsePage() {
             href="/"
             className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors mb-5"
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-4 h-4" aria-hidden />
             Home
           </Link>
           <h1 className="text-3xl md:text-4xl font-semibold text-foreground mb-4">
-            {q ? (
-              <>
-                Results for <span className="text-foreground">"{q}"</span>
-              </>
-            ) : (
-              "Browse Products"
-            )}
+            {q ? <>Results for “{q}”</> : "Browse Products"}
           </h1>
           <div className="max-w-xl">
             <SearchBar
@@ -177,7 +193,10 @@ export default function BrowsePage() {
 
         <div className="flex gap-6">
           {/* Facet sidebar — desktop */}
-          <aside className="hidden lg:block w-56 flex-shrink-0">
+          <aside
+            className="hidden lg:block w-56 flex-shrink-0"
+            aria-label="Filters"
+          >
             <div className="sticky top-24">
               <FacetPanel
                 facets={facets}
@@ -193,27 +212,28 @@ export default function BrowsePage() {
             <div className="flex items-center justify-between gap-3 mb-5">
               <div className="flex items-center gap-2 flex-wrap">
                 {searchResult.isFetching && !searchResult.isLoading && (
-                  <div className="w-3.5 h-3.5 rounded-full border border-primary/40 border-t-primary animate-spin" />
+                  <div
+                    className="w-3.5 h-3.5 rounded-full border border-primary/40 border-t-primary animate-spin"
+                    aria-hidden
+                  />
                 )}
-                <span className="text-sm text-muted-foreground">
+                <span
+                  className="text-sm text-muted-foreground"
+                  aria-live="polite"
+                >
                   {searchResult.isLoading
                     ? "Searching…"
-                    : `${formatCount(totalElements)} product${totalElements !== 1 ? "s" : ""}`}
+                    : showError
+                      ? "Results unavailable"
+                      : `${formatCount(totalElements)} product${totalElements !== 1 ? "s" : ""}`}
                 </span>
                 {hasActiveFilters && (
                   <button
                     type="button"
-                    onClick={() =>
-                      handleFacetChange({
-                        category: null,
-                        brand: null,
-                        minPrice: null,
-                        maxPrice: null,
-                      })
-                    }
+                    onClick={() => handleFacetChange(EMPTY_FACET_SELECTION)}
                     className="inline-flex items-center gap-1 text-xs text-link hover:text-link transition-colors"
                   >
-                    <X className="w-3 h-3" />
+                    <X className="w-3 h-3" aria-hidden />
                     Clear filters
                   </button>
                 )}
@@ -222,10 +242,11 @@ export default function BrowsePage() {
                 {/* Mobile filter toggle */}
                 <button
                   type="button"
+                  aria-expanded={mobileFacetsOpen}
                   onClick={() => setMobileFacetsOpen((v) => !v)}
                   className="lg:hidden flex items-center gap-1.5 text-sm text-muted-foreground border border-border rounded-full px-3 py-1.5 hover:bg-muted transition-colors"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden />
                   Filters
                   {hasActiveFilters && (
                     <span className="w-1.5 h-1.5 rounded-full bg-primary" />
@@ -234,6 +255,7 @@ export default function BrowsePage() {
                 <select
                   value={selectedSortIndex}
                   onChange={handleSortChange}
+                  aria-label="Sort products"
                   className="text-sm bg-surface border border-border rounded-full px-3 py-1.5 text-muted-foreground focus:outline-none focus:border-ring appearance-none cursor-pointer"
                 >
                   {CATALOG_SORT_OPTIONS.map((o, i) => (
@@ -264,160 +286,48 @@ export default function BrowsePage() {
             {hasActiveFilters && (
               <div className="flex flex-wrap gap-2 mb-4">
                 {categoryParam && (
-                  <span className="inline-flex items-center gap-1.5 text-xs rounded-full border border-primary/40 bg-primary/10 px-3 py-1 text-foreground">
-                    {categoryParam}
-                    <button
-                      type="button"
-                      onClick={() => updateParams({ category: null })}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
+                  <FilterChip
+                    label={categoryParam}
+                    onRemove={() => updateParams({ category: null })}
+                  />
                 )}
                 {brandParam && (
-                  <span className="inline-flex items-center gap-1.5 text-xs rounded-full border border-primary/40 bg-primary/10 px-3 py-1 text-foreground">
-                    {brandParam}
-                    <button
-                      type="button"
-                      onClick={() => updateParams({ brand: null })}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
+                  <FilterChip
+                    label={brandParam}
+                    onRemove={() => updateParams({ brand: null })}
+                  />
                 )}
                 {(minPriceParam || maxPriceParam) && (
-                  <span className="inline-flex items-center gap-1.5 text-xs rounded-full border border-primary/40 bg-primary/10 px-3 py-1 text-foreground">
-                    {minPriceParam ? `$${minPriceParam}` : ""}
-                    {minPriceParam && maxPriceParam ? " – " : ""}
-                    {maxPriceParam ? `$${maxPriceParam}` : "+"}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateParams({ minPrice: null, maxPrice: null })
-                      }
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                )}
-              </div>
-            )}
-
-            {/* Loading skeleton */}
-            {searchResult.isLoading && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-4">
-                {Array.from({ length: 12 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="rounded-xl border border-border bg-surface overflow-hidden animate-pulse"
-                  >
-                    <div className="aspect-square bg-surface" />
-                    <div className="p-4 space-y-2">
-                      <div className="h-2.5 bg-surface rounded w-2/3" />
-                      <div className="h-3.5 bg-surface rounded" />
-                      <div className="h-3.5 bg-surface rounded w-4/5" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Empty state */}
-            {!searchResult.isLoading && products.length === 0 && (
-              <motion.div
-                variants={fadeInUp}
-                initial="hidden"
-                animate="visible"
-                className="flex flex-col items-center justify-center py-24 text-center"
-              >
-                <ShoppingBag className="w-12 h-12 text-muted-foreground mb-4" />
-                <h3 className="text-lg font-semibold text-foreground mb-2">
-                  No products found
-                </h3>
-                <p className="text-sm text-muted-foreground max-w-xs">
-                  Try adjusting your search term or removing filters.
-                </p>
-                {hasActiveFilters && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleFacetChange({
-                        category: null,
-                        brand: null,
-                        minPrice: null,
-                        maxPrice: null,
-                      })
+                  <FilterChip
+                    label={`${minPriceParam ? `$${minPriceParam}` : ""}${minPriceParam && maxPriceParam ? " – " : ""}${maxPriceParam ? `$${maxPriceParam}` : "+"}`}
+                    onRemove={() =>
+                      updateParams({ minPrice: null, maxPrice: null })
                     }
-                    className="mt-4 text-sm text-link hover:text-link transition-colors"
-                  >
-                    Clear all filters
-                  </button>
-                )}
-              </motion.div>
-            )}
-
-            {/* Results grid */}
-            {!searchResult.isLoading && products.length > 0 && (
-              <motion.div
-                variants={stagger}
-                initial="hidden"
-                animate="visible"
-                className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-4"
-              >
-                {products.map((product) => (
-                  <ProductCard
-                    key={product.id}
-                    product={product}
-                    variants={fadeInUp}
                   />
-                ))}
-              </motion.div>
-            )}
-
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div className="flex items-center justify-center gap-2 mt-10">
-                <button
-                  type="button"
-                  disabled={pageParam === 0}
-                  onClick={() => handlePage(pageParam - 1)}
-                  className="p-2 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-
-                {Array.from({ length: Math.min(totalPages, 7) }).map((_, i) => {
-                  const start = Math.max(
-                    0,
-                    Math.min(pageParam - 3, totalPages - 7)
-                  );
-                  const p = start + i;
-                  return (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => handlePage(p)}
-                      className={`w-8 h-8 rounded-full text-sm transition-colors ${
-                        p === pageParam
-                          ? "bg-primary text-primary-foreground"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted"
-                      }`}
-                    >
-                      {p + 1}
-                    </button>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  disabled={pageParam >= totalPages - 1}
-                  onClick={() => handlePage(pageParam + 1)}
-                  className="p-2 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
+                )}
+                {inStockParam && (
+                  <FilterChip
+                    label="In stock"
+                    onRemove={() => updateParams({ inStock: null })}
+                  />
+                )}
               </div>
             )}
+
+            <CatalogResults
+              products={products}
+              isLoading={searchResult.isLoading}
+              isError={showError}
+              isRefetching={searchResult.isFetching}
+              onRetry={() => void searchResult.refetch()}
+              page={pageParam}
+              totalPages={totalPages}
+              totalItems={totalElements}
+              pageSize={CATALOG_PAGE_SIZE}
+              onPageChange={handlePage}
+              hasFilters={hasActiveFilters}
+              onClearFilters={() => handleFacetChange(EMPTY_FACET_SELECTION)}
+            />
           </div>
         </div>
       </div>

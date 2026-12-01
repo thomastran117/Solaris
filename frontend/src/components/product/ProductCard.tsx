@@ -8,6 +8,7 @@ import type { CatalogProduct } from "../../api/catalog";
 import type { RootState } from "../../stores";
 import { loginUrlFor } from "../../lib/routes";
 import { formatMoney } from "../../lib/format";
+import { isProductAvailable, priceRange } from "../../lib/availability";
 import { useAnims } from "../../hooks/useAnims";
 import { Badge } from "../ui/Badge";
 import SaveToListModal from "../savedlist/SaveToListModal";
@@ -24,7 +25,12 @@ export default function ProductCard({ product, variants }: Props) {
   const [saveOpen, setSaveOpen] = useState(false);
 
   const thumbnailUrl = product.thumbnailUrl ?? product.images?.[0]?.imageUrl;
-  const price = product.price;
+  const range = priceRange(product);
+  // Variants with different prices show the cheapest as "From …"; the product price is
+  // otherwise the single selling price.
+  const hasPriceRange = range.max > range.min;
+  const price = hasPriceRange ? range.min : product.price;
+  const available = isProductAvailable(product);
   const currency = product.currency?.toUpperCase() ?? "USD";
   const promo = product.activePromotion;
   const showCompareAt =
@@ -78,10 +84,16 @@ export default function ProductCard({ product, variants }: Props) {
                 />
               </div>
             )}
-            {saleLabel && (
-              <Badge variant="danger" className="absolute left-2 top-2">
-                {saleLabel}
+            {!available ? (
+              <Badge variant="neutral" className="absolute left-2 top-2">
+                Out of stock
               </Badge>
+            ) : (
+              saleLabel && (
+                <Badge variant="danger" className="absolute left-2 top-2">
+                  {saleLabel}
+                </Badge>
+              )
             )}
           </div>
           <div className="flex flex-1 flex-col gap-1 p-4">
@@ -98,13 +110,20 @@ export default function ProductCard({ product, variants }: Props) {
             )}
             <div className="mt-auto flex items-baseline gap-2 pt-2 tabular-nums">
               <p className="text-base font-semibold text-foreground">
+                {hasPriceRange && (
+                  <span className="mr-1 text-xs font-normal text-muted-foreground">
+                    From
+                  </span>
+                )}
                 {formatMoney(price, currency)}
               </p>
-              {showCompareAt && product.compareAtPrice != null && (
-                <p className="text-xs text-muted-foreground line-through">
-                  {formatMoney(product.compareAtPrice, currency)}
-                </p>
-              )}
+              {!hasPriceRange &&
+                showCompareAt &&
+                product.compareAtPrice != null && (
+                  <p className="text-xs text-muted-foreground line-through">
+                    {formatMoney(product.compareAtPrice, currency)}
+                  </p>
+                )}
             </div>
           </div>
         </Link>
