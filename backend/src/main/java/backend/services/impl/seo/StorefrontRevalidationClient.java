@@ -3,6 +3,7 @@ package backend.services.impl.seo;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -38,6 +39,7 @@ public class StorefrontRevalidationClient {
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
 
+    @Autowired // the package-private constructor injects a test HttpClient
     public StorefrontRevalidationClient(
             @Value("${app.storefront.revalidate-url:}") String url,
             @Value("${app.storefront.revalidate-secret:}") String secret,
