@@ -225,9 +225,23 @@ public abstract class AbstractSearchKafkaIT {
         when(captchaService.verify(any(), any())).thenReturn(true);
     }
 
+    /**
+     * Kafka consumers and the search-outbox relay keep running between tests, and the TRUNCATE
+     * takes an exclusive lock on every table — so it can deadlock with one of their in-flight
+     * transactions. PostgreSQL then aborts one side; when it picks the TRUNCATE, retry it rather
+     * than leave rows behind for the next test (which would fail on unique constraints).
+     */
     @AfterEach
-    void cleanDatabase() {
-        backend.integration.IntegrationContainers.truncateAll(jdbcTemplate);
+    void cleanDatabase() throws InterruptedException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                backend.integration.IntegrationContainers.truncateAll(jdbcTemplate);
+                return;
+            } catch (org.springframework.dao.PessimisticLockingFailureException e) {
+                if (attempt >= 5) throw e;
+                Thread.sleep(200L * attempt);
+            }
+        }
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
