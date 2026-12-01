@@ -6,6 +6,7 @@ import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.vendor.MarketplaceVendorResponse;
 import backend.dtos.responses.vendor.StripeOnboardingLinkResponse;
 import backend.dtos.responses.vendor.VendorDocumentResponse;
+import backend.events.CompanyProductsIndexRefreshEvent;
 import org.springframework.dao.DataIntegrityViolationException;
 import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.ConflictException;
@@ -22,6 +23,7 @@ import backend.models.enums.CompanyCapability;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -46,6 +48,7 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
     private final UserRepository userRepository;
     private final PaymentService paymentService;
     private final CacheService cacheService;
+    private final ApplicationEventPublisher eventPublisher;
 
     /** Max document uploads per vendor per hour to prevent S3 exhaustion. */
     private static final int  DOC_UPLOAD_RATE_LIMIT   = 10;
@@ -59,7 +62,8 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
             CompanyAccessService companyAccessService,
             UserRepository userRepository,
             PaymentService paymentService,
-            CacheService cacheService) {
+            CacheService cacheService,
+            ApplicationEventPublisher eventPublisher) {
         this.marketplaceProfileRepository = marketplaceProfileRepository;
         this.marketplaceVendorRepository = marketplaceVendorRepository;
         this.documentRepository = documentRepository;
@@ -68,6 +72,7 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
         this.userRepository = userRepository;
         this.paymentService = paymentService;
         this.cacheService = cacheService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Override
@@ -239,6 +244,16 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
     // Operator actions
     // -------------------------------------------------------------------------
 
+    /**
+     * The vendor's marketplace listings carry {@code vendorActive} in the search index, derived from
+     * the vendor status — re-index them (set-based, in this transaction) on every status change.
+     */
+    private void refreshListings(MarketplaceVendor vendor) {
+        if (vendor.getVendorCompany() == null || vendor.getMarketplace() == null) return;
+        eventPublisher.publishEvent(new CompanyProductsIndexRefreshEvent(
+                vendor.getVendorCompany().getId(), vendor.getMarketplace().getId()));
+    }
+
     @Override
     @Transactional
     public MarketplaceVendorResponse approveVendor(UUID marketplaceId, UUID vendorId, UUID operatorUserId,
@@ -254,6 +269,7 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
         }
 
         MarketplaceVendor saved = marketplaceVendorRepository.save(vendor);
+        refreshListings(saved);
         audit(saved, operatorUserId, VendorAuditAction.APPROVED,
                 request.getReason() != null ? jsonEntry("note", request.getReason()) : null);
         return toResponse(saved);
@@ -272,6 +288,7 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
         vendor.setStatus(VendorStatus.REJECTED);
         vendor.setRejectionReason(request.getReason());
         MarketplaceVendor saved = marketplaceVendorRepository.save(vendor);
+        refreshListings(saved);
         audit(saved, operatorUserId, VendorAuditAction.REJECTED,
                 jsonEntry("reason", request.getReason()));
         return toResponse(saved);
@@ -291,6 +308,7 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
         vendor.setSuspendedAt(Instant.now());
         vendor.setRejectionReason(request.getReason());
         MarketplaceVendor saved = marketplaceVendorRepository.save(vendor);
+        refreshListings(saved);
         audit(saved, operatorUserId, VendorAuditAction.SUSPENDED,
                 jsonEntry("reason", request.getReason()));
         return toResponse(saved);
@@ -309,6 +327,7 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
         vendor.setStatus(VendorStatus.APPROVED);
         vendor.setSuspendedAt(null);
         MarketplaceVendor saved = marketplaceVendorRepository.save(vendor);
+        refreshListings(saved);
         audit(saved, operatorUserId, VendorAuditAction.REINSTATED, null);
         return toResponse(saved);
     }
@@ -326,6 +345,7 @@ public class VendorOnboardingServiceImpl implements VendorOnboardingService {
         vendor.setStatus(VendorStatus.NEEDS_INFO);
         vendor.setOnboardingStep(OnboardingStep.DOCUMENTS);
         MarketplaceVendor saved = marketplaceVendorRepository.save(vendor);
+        refreshListings(saved);
         audit(saved, operatorUserId, VendorAuditAction.NEEDS_INFO_REQUESTED,
                 jsonEntry("note", request.getReason()));
         return toResponse(saved);

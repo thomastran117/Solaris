@@ -25,6 +25,10 @@ public interface ProductVariantRepository extends JpaRepository<ProductVariant, 
     boolean existsBySkuIgnoreCaseAndProductCompanyId(String sku, java.util.UUID companyId);
     boolean existsByProductId(java.util.UUID productId);
 
+    /** Owning product id of a variant — used to refresh the product's search document after a stock change. */
+    @Query("SELECT v.product.id FROM ProductVariant v WHERE v.id = :id")
+    Optional<java.util.UUID> findProductIdById(@Param("id") java.util.UUID id);
+
     /**
      * Atomically decrements variant stock. Returns 1 on success, 0 if stock is tracked but < qty.
      * NULL stock (untracked inventory) always succeeds — the decrement is a no-op (NULL - qty = NULL).

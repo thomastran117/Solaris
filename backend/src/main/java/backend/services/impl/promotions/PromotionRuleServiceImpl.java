@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -12,6 +13,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import backend.dtos.requests.pricing.CreatePromotionRuleRequest;
+import backend.events.CompanyProductsIndexRefreshEvent;
+import backend.events.ProductIndexRefreshEvent;
 import backend.dtos.requests.pricing.UpdatePromotionRuleRequest;
 import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.pricing.PromotionRuleResponse;
@@ -52,6 +55,7 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
     private final CustomerSegmentRepository segmentRepository;
     private final PromotionConfigValidator configValidator;
     private final ObjectMapper objectMapper;
+    private final ApplicationEventPublisher eventPublisher;
 
     public PromotionRuleServiceImpl(
             PromotionRuleRepository ruleRepository,
@@ -61,7 +65,8 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
             BundleRepository bundleRepository,
             CustomerSegmentRepository segmentRepository,
             PromotionConfigValidator configValidator,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ApplicationEventPublisher eventPublisher) {
         this.ruleRepository = ruleRepository;
         this.companyRepository = companyRepository;
         this.companyAccessService = companyAccessService;
@@ -70,6 +75,7 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
         this.segmentRepository = segmentRepository;
         this.configValidator = configValidator;
         this.objectMapper = objectMapper;
+        this.eventPublisher = eventPublisher;
     }
 
     @Override
@@ -117,7 +123,9 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
         rule.setTargetBundles(resolveBundles(request.getTargetBundleIds(), companyId));
         rule.setTargetSegments(resolveSegments(request.getTargetSegmentIds()));
 
-        return toResponse(ruleRepository.save(rule));
+        PromotionRule saved = ruleRepository.save(rule);
+        refreshSearchIndex(companyId, saved);
+        return toResponse(saved);
     }
 
     @Override
@@ -128,6 +136,8 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
 
         PromotionRule rule = ruleRepository.findByIdAndCompanyId(ruleId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Promotion rule not found with id: " + ruleId));
+        // Products discounted before the edit must be re-indexed too (a target may be removed).
+        refreshSearchIndex(companyId, rule);
 
         if (request.getName() != null) rule.setName(request.getName());
         if (request.getDescription() != null) rule.setDescription(request.getDescription());
@@ -177,7 +187,9 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
             rule.setTargetSegments(resolveSegments(request.getTargetSegmentIds()));
         }
 
-        return toResponse(ruleRepository.save(rule));
+        PromotionRule saved = ruleRepository.save(rule);
+        refreshSearchIndex(companyId, saved);
+        return toResponse(saved);
     }
 
     @Override
@@ -188,6 +200,7 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
         PromotionRule rule = ruleRepository.findByIdAndCompanyId(ruleId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Promotion rule not found with id: " + ruleId));
 
+        refreshSearchIndex(companyId, rule);
         rule.getTargetProducts().clear();
         rule.getTargetBundles().clear();
         rule.getTargetSegments().clear();
@@ -195,6 +208,25 @@ public class PromotionRuleServiceImpl implements PromotionRuleService {
     }
 
     // --- helpers ---
+
+    /**
+     * Enqueues a search-index refresh for every product whose indexed discount fields
+     * (hasActiveDiscount, discountedPrice, discountCategories) the rule can affect. Mirrors
+     * PromotionRuleRepository#findActiveRulesForProduct: bundle-targeted rules never touch product
+     * documents; a rule with no target products applies company-wide.
+     *
+     * <p>Rules that start or end on a schedule are not re-indexed at that instant; the next write
+     * to an affected product, or a reindex, picks the change up.
+     */
+    private void refreshSearchIndex(UUID companyId, PromotionRule rule) {
+        if (rule.getTargetBundles() != null && !rule.getTargetBundles().isEmpty()) return;
+        if (rule.getTargetProducts() == null || rule.getTargetProducts().isEmpty()) {
+            eventPublisher.publishEvent(new CompanyProductsIndexRefreshEvent(companyId, null));
+        } else {
+            eventPublisher.publishEvent(new ProductIndexRefreshEvent(
+                    rule.getTargetProducts().stream().map(Product::getId).toList()));
+        }
+    }
 
     private PromotionRuleType parseType(String raw) {
         try {

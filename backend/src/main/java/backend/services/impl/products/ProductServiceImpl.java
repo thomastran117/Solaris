@@ -31,6 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import backend.documents.ProductDocument;
 import backend.events.ProductIndexEvent;
+import backend.events.ProductIndexRefreshEvent;
 import backend.events.ProductRemoveEvent;
 import backend.events.products.PriceDropAlertEvent;
 import backend.dtos.requests.product.AddProductImageRequest;
@@ -1176,6 +1177,9 @@ public class ProductServiceImpl implements ProductService {
                 .stream()
                 .map(this::toAttrResponse)
                 .toList();
+        // Attributes feed searchable text (attributeText) and similarity — a content edit, not
+        // just a derived-field refresh.
+        eventPublisher.publishEvent(new ProductIndexEvent(product, companyId));
         evictProductCaches(companyId, productId, productRepository.findMarketplaceIdByProductId(productId));
         return result;
     }
@@ -1572,8 +1576,12 @@ public class ProductServiceImpl implements ProductService {
      * marketplace product-detail, search, and storefront caches. Child mutations (variants, images,
      * options, attributes) all feed the {@code marketplace:product} detail cache, so they must evict
      * the marketplace keys too, not just the company ones.
+     *
+     * <p>The same child mutations change derived search fields (thumbnail, inStock, variant
+     * prices), so a search-index refresh is enqueued in the caller's transaction as well.
      */
     private void evictProductCaches(UUID companyId, UUID productId, UUID marketplaceId) {
+        eventPublisher.publishEvent(ProductIndexRefreshEvent.of(productId));
         evictAfterCommit(() -> {
             singleFlightCache.evict("product:" + companyId + ":" + productId);
             singleFlightCache.evictByPattern("products:search:" + companyId + ":*");

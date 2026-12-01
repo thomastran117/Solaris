@@ -1,6 +1,8 @@
 package backend.services.impl.company;
 
 import java.util.UUID;
+import backend.events.CompanyProductsIndexRefreshEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -45,17 +47,21 @@ public class CompanyServiceImpl implements CompanyService {
     private final StorageService storageService;
     private final CompanyAccessService companyAccessService;
 
+    private final ApplicationEventPublisher eventPublisher;
+
     public CompanyServiceImpl(
             CompanyRepository companyRepository,
             CompanyMembershipRepository membershipRepository,
             UserRepository userRepository,
             StorageService storageService,
-            CompanyAccessService companyAccessService) {
+            CompanyAccessService companyAccessService,
+            ApplicationEventPublisher eventPublisher) {
         this.companyRepository = companyRepository;
         this.membershipRepository = membershipRepository;
         this.userRepository = userRepository;
         this.storageService = storageService;
         this.companyAccessService = companyAccessService;
+        this.eventPublisher = eventPublisher;
     }
 
     private static final Set<String> SORTABLE_FIELDS = Set.of("name", "createdAt", "foundedYear", "employeeCount");
@@ -193,6 +199,8 @@ public class CompanyServiceImpl implements CompanyService {
                 throw new ConflictException("A company with this name already exists");
             }
             company.setName(request.getName());
+            // vendorName on every product document is the company name.
+            eventPublisher.publishEvent(new CompanyProductsIndexRefreshEvent(companyId, null));
         }
 
         if (request.getAddress() != null) company.setAddress(request.getAddress());

@@ -129,7 +129,7 @@ Redis is used for caches, rate limits, short-lived reservations, distributed loc
 
 ### Elasticsearch
 
-Elasticsearch serves catalog search and suggestions. Every product change, whether or not the product is listed on a marketplace, is published to the `product-events` topic and applied to the index by the indexing consumer. Indexing is asynchronous and can lag behind PostgreSQL briefly, so the company product listing reads PostgreSQL unless a free-text query is supplied. Index configuration supports bounded workers, retry processing, and versioned aliases.
+Elasticsearch serves catalog search and suggestions. Every change that affects a product or bundle document — whether or not the product is listed on a marketplace, and including variant, image, stock, promotion and vendor-status changes — writes a `search_index_outbox` row in the same PostgreSQL transaction. `SearchOutboxRelay` publishes pending rows to `product-events`/`bundle-events`, and the batch indexing consumer re-reads the current rows and writes (or removes) the documents before committing its offsets. Because the consumer is state-based, redelivered, duplicated or reordered events are harmless. Indexing is asynchronous and can lag behind PostgreSQL briefly, so the company product listing reads PostgreSQL unless a free-text query is supplied. Failed writes land in `indexing_failures` for bounded retries; bulk reindex uses bounded workers, and the index uses versioned aliases.
 
 ### Kafka
 

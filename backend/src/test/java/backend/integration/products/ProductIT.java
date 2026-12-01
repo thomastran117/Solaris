@@ -839,6 +839,58 @@ class ProductIT extends AbstractSearchKafkaIT {
                 "Indexed document should reflect the updated product name");
     }
 
+    /**
+     * #96: derived fields converge too. Variant changes used to bypass indexing entirely; now every
+     * child mutation writes a search_index_outbox row in its transaction, the relay publishes it,
+     * and the consumer rebuilds the document — so inStock follows the variant's stock.
+     */
+    @Test
+    void variantStockChange_convergesInStockInElasticsearch_viaOutbox() throws Exception {
+        User owner = createActiveUser("prod-es-variant@example.com", "Password1!");
+        Company company = createCompany(owner);
+        addMember(owner, company, CompanyRole.OWNER);
+        Product product = createMarketplaceProduct(company, "Variant Widget");
+
+        MvcResult created = mockMvc.perform(post("/companies/{companyId}/products/{id}/variants",
+                                company.getId(), product.getId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("price", 25.00, "stock", 0, "option1", "Red")))
+                        .header("Authorization", bearer(accessTokenFor(owner)))
+                        .header("User-Agent", TEST_USER_AGENT))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID variantId = dataId(created);
+
+        // The only variant is sold out → the product is out of stock in the index.
+        Optional<ProductDocument> soldOut = await(Duration.ofSeconds(30),
+                () -> productSearchRepository.findById(product.getId()),
+                d -> d.isPresent() && !d.get().isInStock());
+        assertTrue(soldOut.isPresent() && !soldOut.get().isInStock(),
+                "A product whose only variant has no stock should be indexed with inStock=false");
+
+        mockMvc.perform(patch("/companies/{companyId}/products/{id}/variants/{variantId}",
+                                company.getId(), product.getId(), variantId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("stock", 5)))
+                        .header("Authorization", bearer(accessTokenFor(owner)))
+                        .header("User-Agent", TEST_USER_AGENT))
+                .andExpect(status().isOk());
+
+        Optional<ProductDocument> restocked = await(Duration.ofSeconds(30),
+                () -> productSearchRepository.findById(product.getId()),
+                d -> d.isPresent() && d.get().isInStock());
+        assertTrue(restocked.isPresent() && restocked.get().isInStock(),
+                "Restocking the variant should flip inStock to true via the outbox → Kafka → ES pipeline");
+
+        // Every outbox row written for this product was relayed (none left pending).
+        Integer pending = await(Duration.ofSeconds(10),
+                () -> jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM search_index_outbox WHERE aggregate_id = ? AND published_at IS NULL",
+                        Integer.class, product.getId()),
+                n -> n == 0);
+        assertEquals(0, pending, "Outbox rows should all be published");
+    }
+
     @Test
     void deleteMarketplaceProduct_removesDocumentFromElasticsearchViaKafka() throws Exception {
         User owner = createActiveUser("prod-es-remove@example.com", "Password1!");

@@ -1,5 +1,6 @@
 package backend.services.impl.vendors;
 
+import backend.events.CompanyProductsIndexRefreshEvent;
 import backend.models.core.MarketplaceVendor;
 import backend.models.core.VendorSLABreach;
 import backend.models.core.VendorSLAMetric;
@@ -15,6 +16,7 @@ import backend.repositories.projections.VendorShipHoursProjection;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -35,18 +37,21 @@ public class VendorSLAEvaluationScheduler {
     private final VendorSLABreachRepository breachRepository;
     private final VendorAnalyticsRepository analyticsRepository;
     private final MarketplaceVendorRepository marketplaceVendorRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     public VendorSLAEvaluationScheduler(
             VendorSLAPolicyRepository policyRepository,
             VendorSLAMetricRepository metricRepository,
             VendorSLABreachRepository breachRepository,
             VendorAnalyticsRepository analyticsRepository,
-            MarketplaceVendorRepository marketplaceVendorRepository) {
+            MarketplaceVendorRepository marketplaceVendorRepository,
+            ApplicationEventPublisher eventPublisher) {
         this.policyRepository = policyRepository;
         this.metricRepository = metricRepository;
         this.breachRepository = breachRepository;
         this.analyticsRepository = analyticsRepository;
         this.marketplaceVendorRepository = marketplaceVendorRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
@@ -201,6 +206,11 @@ public class VendorSLAEvaluationScheduler {
                 vendor.setStatus(VendorStatus.SUSPENDED);
                 vendor.setSuspendedAt(Instant.now());
                 marketplaceVendorRepository.save(vendor);
+                // Hide the vendor's listings from marketplace search (vendorActive=false).
+                if (vendor.getVendorCompany() != null && vendor.getMarketplace() != null) {
+                    eventPublisher.publishEvent(new CompanyProductsIndexRefreshEvent(
+                            vendor.getVendorCompany().getId(), vendor.getMarketplace().getId()));
+                }
                 log.warn("[SLA SCHEDULER] Vendor {} SUSPENDED due to SLA breach (policy {})",
                         vendor.getId(), policy.getId());
             }
