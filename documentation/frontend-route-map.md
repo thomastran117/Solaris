@@ -71,7 +71,7 @@ Target: `(account)/layout.tsx` renders `SiteShell` and `AccountShell` (account s
 | 18 | `/dashboard` | `DashboardPage.tsx` | `(merchant)/dashboard/page.tsx` | Session; company analytics, so it lives in the merchant group and uses the seller sidebar ("Analytics", `READ_ANALYTICS`) |
 | 19 | `/lists` | `SavedListsPage.tsx` | `(account)/lists/page.tsx` | Session |
 | 20 | `/lists/:id` | `SavedListDetailPage.tsx` | `(account)/lists/[id]/page.tsx` | Session |
-| 21 | `/account` | `AccountPage.tsx` | `(account)/account/page.tsx` | Session |
+| 21 | `/account` | `AccountPage.tsx` | `(account)/account/page.tsx` | Session. Profile editing (`PATCH /profile`) and the tracking opt-out are here (#91); security lives at `/account/security` |
 | 22 | `/loyalty` | `LoyaltyPage.tsx` | `(account)/loyalty/page.tsx` | Session |
 | 23 | `/price-watches` | `PriceWatchesPage.tsx` | `(account)/price-watches/page.tsx` | Session |
 | 24 | `/feedback` | `FeedbackPage.tsx` | `(account)/feedback/page.tsx` | Session |
@@ -137,9 +137,12 @@ See [Authorization](authorization.md#frontend-gating).
 | `/robots.txt` | `app/robots.ts` | #84 | Disallows the account and merchant prefixes. |
 | `/cart` | `(storefront)/cart/page.tsx` → `CartPage.tsx` | Redesign | The browser-persisted cart grouped by currency, with server-priced estimates. Public (anonymous carts are allowed); `noindex`. |
 | `/checkout` | `(checkout)/checkout/page.tsx` → `CheckoutPage.tsx` | Redesign | Guarded (`proxy.ts` + `RequireAuth`), dynamic (reads `STRIPE_PUBLISHABLE_KEY` per request). Query: `currency`, `order` (resume at shipping and payment), `stepUpToken` (risk confirmation link). Focused `CheckoutShell` layout. |
-| `/signup` | `(auth)/signup/page.tsx` → `SignupPage.tsx` | Redesign | Account creation (`POST /auth/signup` with captcha), then a "check your inbox" step. The login page linked here before it existed. |
-| `/verify-email` | `(auth)/verify-email/page.tsx` → `VerifyTokenPage.tsx` | Redesign | Target of the verification email (`EmailSender`); consumes the single-use token once via `POST /auth/verify`. `noindex`. |
-| `/verify-device` | `(auth)/verify-device/page.tsx` → `VerifyTokenPage.tsx` | Redesign | Target of the new-device email; `POST /auth/verify-device` signs the device in. `noindex`. |
+| `/signup` | `(auth)/signup/page.tsx` → `SignupPage.tsx` | Redesign | Account creation (`POST /auth/signup` with captcha), then a "check your inbox" step with a resend button (30-second cooldown). |
+| `/verify-email` | `(auth)/verify-email/page.tsx` → `VerifyTokenPage.tsx` | Redesign, #91 | Target of the verification email (`/verify-email#token=…`; older emails use `?token=`, which still works). The token is scrubbed from the URL and sent once in the body of `POST /auth/verify`. Expired, used and invalid links each get their own state; expired and invalid links offer a new one. `noindex`, `no-referrer`. |
+| `/verify-device` | `(auth)/verify-device/page.tsx` → `VerifyTokenPage.tsx` | Redesign, #91 | Target of the new-device email (same token handling). `POST /auth/verify-device` signs the device in. `noindex`, `no-referrer`. |
+| `/forgot-password` | `(auth)/forgot-password/page.tsx` → `ForgotPasswordPage.tsx` | #91 | Requests a reset link (`POST /auth/password/forgot`, captcha). The confirmation is the same whether or not the account exists. Linked from the login page. `noindex`. |
+| `/reset-password` | `(auth)/reset-password/page.tsx` → `ResetPasswordPage.tsx` | #91 | Target of the reset email (`#token=…`). Scrubs the token, then sets a new password with `POST /auth/password/reset`, which signs out every session. Expired, used and invalid links link back to `/forgot-password`. `noindex`, `no-referrer`. |
+| `/account/security` | `(account)/account/security/page.tsx` → `AccountSecurityPage.tsx` | #91 | Session. Lets the user change their password (other sessions are signed out), list sessions (the current one is marked), sign out one session or all others, and remove trusted devices. Each action asks for confirmation. Linked from the account sidebar. |
 | `/healthz` | `app/healthz/route.ts` | #86 | Container health check. It sits outside `/api/*`, which is rewritten to the backend. |
 | `/api/*` | `next.config.ts` rewrite | #83 | Forwards same-origin API calls to `API_INTERNAL_URL`. It replaces the Vite dev proxy and Nginx `location /api/`. |
 

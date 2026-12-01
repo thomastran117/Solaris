@@ -58,13 +58,23 @@ export const authApi = {
   signup: (body: Credentials) =>
     api.post<{ message: string }>("/auth/signup", body),
 
-  /** Consumes the single-use token from the `/verify-email` link. */
+  /** Consumes the single-use token from the `/verify-email` link (sent in the body, never the URL). */
   verifyEmail: (token: string) =>
-    api.post<{ message: string }>("/auth/verify", null, { params: { token } }),
+    api.post<{ message: string }>("/auth/verify", { token }),
 
   /** Consumes the `/verify-device` link token and signs the device in. */
   verifyDevice: (token: string) =>
-    api.post<LoginResponse>("/auth/verify-device", null, {
-      params: { token },
-    }),
+    api.post<LoginResponse>("/auth/verify-device", { token }),
+
+  /** Emails a new verification link if the account is still pending. Always 202. */
+  resendVerification: (body: { email: string; captcha: string }) =>
+    api.post<{ message: string }>("/auth/verify/resend", body),
+
+  /** Emails a password reset link if the account exists. Always 202. */
+  forgotPassword: (body: { email: string; captcha: string }) =>
+    api.post<{ message: string }>("/auth/password/forgot", body),
+
+  /** Redeems a reset link; every session is signed out. */
+  resetPassword: (body: { token: string; password: string }) =>
+    api.post<{ message: string }>("/auth/password/reset", body),
 };

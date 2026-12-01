@@ -49,6 +49,34 @@ export function isNetworkError(error: unknown): boolean {
   return !!e?.isAxiosError && !e.response;
 }
 
+/**
+ * Envelope messages that only restate the HTTP status. When the backend sends one
+ * of these, the useful text is in `error.details.detail` (or the caller's fallback).
+ */
+const GENERIC_MESSAGES = new Set([
+  "Bad request",
+  "Unauthorized",
+  "Forbidden",
+  "Requested resoure is not found",
+  "Conflict",
+  "Too many requests",
+  "Request rejected",
+  "An unexpected error occurred.",
+]);
+
+/** Seconds until a rate limit or lockout lifts, when the backend says. */
+export function apiErrorRetryAfter(error: unknown): number | null {
+  const value = apiErrorDetails(error)?.retryAfterSeconds;
+  return typeof value === "number" && value > 0 ? value : null;
+}
+
+/** "in 3 minutes" / "in 45 seconds" for a retry-after value. */
+export function retryAfterPhrase(seconds: number): string {
+  if (seconds >= 90) return `in ${Math.ceil(seconds / 60)} minutes`;
+  if (seconds > 60) return "in about a minute";
+  return `in ${seconds} seconds`;
+}
+
 /** A message safe to show the user, preferring the backend's own wording. */
 export function apiErrorMessage(error: unknown, fallback: string): string {
   const e = asClientError(error);
@@ -56,8 +84,15 @@ export function apiErrorMessage(error: unknown, fallback: string): string {
   if (isNetworkError(error)) {
     return "We couldn't reach the server. Check your connection and try again.";
   }
+  const message = e.apiMessage || e.response?.data?.message;
+  if (message && !GENERIC_MESSAGES.has(message)) return message;
   if (e.response?.status === 429) {
-    return "Too many attempts. Please wait a moment and try again.";
+    const retry = apiErrorRetryAfter(error);
+    return retry
+      ? `Too many attempts. Try again ${retryAfterPhrase(retry)}.`
+      : "Too many attempts. Please wait a moment and try again.";
   }
-  return e.apiMessage || e.response?.data?.message || fallback;
+  const detail = apiErrorDetails(error)?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  return fallback;
 }

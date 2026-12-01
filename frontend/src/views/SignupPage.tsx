@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Check, MailCheck, X } from "lucide-react";
+import { MailCheck } from "lucide-react";
 import { authApi } from "../api/auth";
 import { AuthCard, FormAlert } from "../components/auth/AuthShell";
 import { Button } from "../components/ui/Button";
@@ -16,40 +16,10 @@ import { PasswordInput } from "../components/ui/PasswordInput";
 import { useCaptcha } from "../hooks/useCaptcha";
 import { withNext } from "../hooks/useCompleteSignIn";
 import { OAuthButtons } from "../components/auth/OAuthButtons";
+import { PasswordChecklist } from "../components/auth/PasswordChecklist";
+import { ResendVerification } from "../components/auth/ResendVerification";
 import { apiErrorMessage } from "../lib/apiError";
-import { cn } from "../lib/cn";
-import {
-  PASSWORD_RULES,
-  signupSchema,
-  type SignupValues,
-} from "../schemas/auth";
-
-function PasswordChecklist({ password }: { password: string }) {
-  return (
-    <ul id="password-rules" className="grid gap-1 text-xs sm:grid-cols-2">
-      {PASSWORD_RULES.map((rule) => {
-        const met = rule.test(password);
-        return (
-          <li
-            key={rule.id}
-            className={cn(
-              "flex items-center gap-1.5",
-              met ? "text-success" : "text-muted-foreground"
-            )}
-          >
-            {met ? (
-              <Check className="size-3.5" aria-hidden />
-            ) : (
-              <X className="size-3.5" aria-hidden />
-            )}
-            {rule.label}
-            <span className="sr-only">{met ? "(met)" : "(not met)"}</span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
+import { signupSchema, type SignupValues } from "../schemas/auth";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -125,6 +95,7 @@ export default function SignupPage() {
             Can&apos;t find it? Check your spam folder. The link expires, so use
             it soon.
           </p>
+          <ResendVerification email={sentTo} />
         </div>
       </AuthCard>
     );

@@ -205,7 +205,8 @@ public class EmailSender {
     // ─── Send methods ─────────────────────────────────────────────────────────
 
     private void sendVerificationEmail(String toEmail, String token) {
-        String verifyUrl = env.getEmail().getVerificationBaseUrl() + "/verify-email?token=" + token;
+        // Fragment, not query: the token never reaches the frontend server, its logs, or a Referer.
+        String verifyUrl = env.getEmail().getVerificationBaseUrl() + "/verify-email#token=" + token;
         String htmlBody = buildVerificationHtml(toEmail, verifyUrl);
         sendMimeMessage(toEmail, "Verify your ShopWave account", htmlBody);
     }
@@ -226,7 +227,7 @@ public class EmailSender {
 
     private void sendDeviceVerificationEmail(String toEmail, String token,
                                              String browser, String os, String ip) {
-        String verifyUrl = env.getEmail().getVerificationBaseUrl() + "/verify-device?token=" + token;
+        String verifyUrl = env.getEmail().getVerificationBaseUrl() + "/verify-device#token=" + token;
         String htmlBody = buildDeviceVerificationHtml(toEmail, verifyUrl, browser, os, ip);
         sendMimeMessage(toEmail, "Verify new device — ShopWave", htmlBody);
     }

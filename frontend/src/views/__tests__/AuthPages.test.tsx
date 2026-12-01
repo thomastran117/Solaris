@@ -22,6 +22,18 @@ const SESSION = {
   tier: "FREE",
 };
 
+function codeError(
+  status: number,
+  code: string,
+  details: Record<string, unknown> | null = null
+) {
+  return Object.assign(new Error(`HTTP ${status}`), {
+    isAxiosError: true,
+    response: { status, data: {} },
+    apiError: { code, details },
+  });
+}
+
 function httpError(status: number, apiMessage?: string) {
   return Object.assign(new Error(`HTTP ${status}`), {
     isAxiosError: true,
@@ -184,8 +196,8 @@ describe("SignupPage", () => {
 });
 
 describe("VerifyTokenPage", () => {
-  it("verifies an email token exactly once, even under StrictMode", async () => {
-    window.history.replaceState({}, "", "/verify-email?token=abc");
+  it("verifies an email token exactly once, even under StrictMode, sending it in the body", async () => {
+    window.history.replaceState({}, "", "/verify-email#token=abc");
     post.mockResolvedValue({ data: { message: "ok" } });
     renderWithProviders(
       <StrictMode>
@@ -196,24 +208,80 @@ describe("VerifyTokenPage", () => {
       await screen.findByRole("heading", { name: "Email verified" })
     ).toBeInTheDocument();
     expect(post).toHaveBeenCalledTimes(1);
-    expect(post).toHaveBeenCalledWith("/auth/verify", null, {
-      params: { token: "abc" },
-    });
+    expect(post).toHaveBeenCalledWith("/auth/verify", { token: "abc" });
   });
 
-  it("explains an expired or used link", async () => {
-    window.history.replaceState({}, "", "/verify-email?token=used");
-    post.mockRejectedValue(
-      httpError(400, "This verification link has expired.")
-    );
+  it("removes the token from the address bar", async () => {
+    window.history.replaceState({}, "", "/verify-email?ref=mail#token=abc");
+    post.mockResolvedValue({ data: { message: "ok" } });
+    renderWithProviders(<VerifyTokenPage kind="email" />);
+    await screen.findByRole("heading", { name: "Email verified" });
+    expect(window.location.hash).toBe("");
+    expect(window.location.search).toBe("?ref=mail");
+  });
+
+  it("still accepts ?token= links from older emails", async () => {
+    window.history.replaceState({}, "", "/verify-email?token=legacy");
+    post.mockResolvedValue({ data: { message: "ok" } });
+    renderWithProviders(<VerifyTokenPage kind="email" />);
+    await screen.findByRole("heading", { name: "Email verified" });
+    expect(post).toHaveBeenCalledWith("/auth/verify", { token: "legacy" });
+    expect(window.location.search).toBe("");
+  });
+
+  it("explains an expired link and offers a new one", async () => {
+    window.history.replaceState({}, "", "/verify-email#token=old");
+    post.mockRejectedValue(codeError(400, "TOKEN_EXPIRED"));
     renderWithProviders(<VerifyTokenPage kind="email" />);
     expect(
       await screen.findByRole("heading", {
-        name: "We couldn't verify your email",
+        name: "This verification link has expired",
       })
     ).toBeInTheDocument();
     expect(
-      screen.getByText("This verification link has expired.")
+      screen.getByRole("button", { name: "Send a new verification link" })
+    ).toBeInTheDocument();
+  });
+
+  it("treats a used email link as already verified", async () => {
+    window.history.replaceState({}, "", "/verify-email#token=used");
+    post.mockRejectedValue(codeError(400, "TOKEN_USED"));
+    renderWithProviders(<VerifyTokenPage kind="email" />);
+    expect(
+      await screen.findByRole("heading", {
+        name: "This email is already verified",
+      })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+      "href",
+      "/login"
+    );
+    expect(
+      screen.queryByRole("button", { name: /verification link/ })
+    ).not.toBeInTheDocument();
+  });
+
+  it("sends a new verification link from the failure page", async () => {
+    window.history.replaceState({}, "", "/verify-email#token=bogus");
+    post.mockRejectedValueOnce(codeError(400, "TOKEN_INVALID"));
+    post.mockResolvedValueOnce({ data: { message: "sent" } });
+    const user = userEvent.setup();
+    renderWithProviders(<VerifyTokenPage kind="email" />);
+
+    await screen.findByRole("heading", {
+      name: "We couldn't verify your email",
+    });
+    await user.type(screen.getByLabelText("Email"), "sam@example.test");
+    await user.click(
+      screen.getByRole("button", { name: "Send a new verification link" })
+    );
+
+    expect(post).toHaveBeenLastCalledWith("/auth/verify/resend", {
+      email: "sam@example.test",
+      captcha: "",
+    });
+    expect(
+      await screen.findByText(/a new link is on its way/)
     ).toBeInTheDocument();
   });
 
@@ -227,7 +295,7 @@ describe("VerifyTokenPage", () => {
   });
 
   it("waits for the page-load session restore before consuming a device link", async () => {
-    window.history.replaceState({}, "", "/verify-device?token=dev");
+    window.history.replaceState({}, "", "/verify-device#token=dev");
     post.mockResolvedValue({ data: SESSION });
     const { store } = renderWithProviders(<VerifyTokenPage kind="device" />, {
       auth: { sessionRestored: false },
@@ -243,13 +311,84 @@ describe("VerifyTokenPage", () => {
   });
 
   it("signs the device in after approval", async () => {
-    window.history.replaceState({}, "", "/verify-device?token=dev");
+    window.history.replaceState({}, "", "/verify-device#token=dev");
     post.mockResolvedValue({ data: SESSION });
     const { store } = renderWithProviders(<VerifyTokenPage kind="device" />);
     await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith("/"));
-    expect(post).toHaveBeenCalledWith("/auth/verify-device", null, {
-      params: { token: "dev" },
-    });
+    expect(post).toHaveBeenCalledWith("/auth/verify-device", { token: "dev" });
     expect(store.getState().auth.accessToken).toBe(ACCESS_TOKEN);
+  });
+
+  it("explains an expired device link without offering an email resend", async () => {
+    window.history.replaceState({}, "", "/verify-device#token=old");
+    post.mockRejectedValue(codeError(400, "TOKEN_EXPIRED"));
+    renderWithProviders(<VerifyTokenPage kind="device" />);
+    expect(
+      await screen.findByRole("heading", {
+        name: "This approval link has expired",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /verification link/ })
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("LoginPage account status", () => {
+  async function signIn(email = "sam@example.test") {
+    const user = userEvent.setup();
+    renderWithProviders(<LoginPage />);
+    await user.type(screen.getByLabelText("Email"), email);
+    await user.type(screen.getByLabelText("Password"), "correct horse battery");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    return user;
+  }
+
+  it("offers a new verification link for a pending account", async () => {
+    post.mockRejectedValueOnce(codeError(403, "ACCOUNT_PENDING_VERIFICATION"));
+    const user = await signIn();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Verify your email address/
+    );
+    post.mockResolvedValueOnce({ data: { message: "sent" } });
+    await user.click(
+      screen.getByRole("button", { name: "Send a new verification link" })
+    );
+    expect(post).toHaveBeenLastCalledWith("/auth/verify/resend", {
+      email: "sam@example.test",
+      captcha: "",
+    });
+  });
+
+  it("names a suspended account", async () => {
+    post.mockRejectedValueOnce(codeError(403, "ACCOUNT_SUSPENDED"));
+    await signIn();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/suspended/);
+  });
+
+  it("says when to try again after a lockout", async () => {
+    post.mockRejectedValueOnce(
+      codeError(429, "ACCOUNT_LOCKED", { retryAfterSeconds: 600 })
+    );
+    await signIn();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Try again in 10 minutes/
+    );
+  });
+
+  it("keeps one message for wrong credentials", async () => {
+    post.mockRejectedValueOnce(codeError(401, "UNAUTHORIZED"));
+    await signIn();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Invalid email or password."
+    );
+  });
+
+  it("links to password recovery", () => {
+    renderWithProviders(<LoginPage />);
+    expect(
+      screen.getByRole("link", { name: "Forgot password?" })
+    ).toHaveAttribute("href", "/forgot-password");
   });
 });

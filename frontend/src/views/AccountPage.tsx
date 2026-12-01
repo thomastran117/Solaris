@@ -7,7 +7,6 @@ import { useSelector } from "react-redux";
 import { motion } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  User,
   Star,
   Zap,
   ShoppingCart,
@@ -21,7 +20,6 @@ import {
   UserMinus,
   ArrowRight,
 } from "lucide-react";
-import api from "../api";
 import {
   getPremiumStatus,
   createCheckoutSession,
@@ -32,6 +30,10 @@ import { notificationPreferencesApi } from "../api/notificationPreferences";
 import type { NotificationPreferences } from "../types/notificationPreferences";
 import type { RootState } from "../stores";
 import { SectionHeader } from "../components/ui/SectionHeader";
+import { ProfileCard } from "../components/account/ProfileCard";
+import { PrivacyCard } from "../components/account/PrivacyCard";
+import { toast } from "../components/ui/toast";
+import { apiErrorMessage } from "../lib/apiError";
 import { useAnims } from "../hooks/useAnims";
 
 // ── Animation helpers ────────────────────────────────────────────────────────
@@ -64,17 +66,6 @@ const BENEFITS = [
   },
 ];
 
-// ── Profile types ────────────────────────────────────────────────────────────
-interface ProfileResponse {
-  id: string;
-  email: string;
-  firstName: string | null;
-  lastName: string | null;
-  phoneNumber: string | null;
-  address: string | null;
-  tier: string;
-}
-
 export default function AccountPage() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -96,11 +87,6 @@ export default function AccountPage() {
 
   const queryClient = useQueryClient();
 
-  const { data: profile } = useQuery({
-    queryKey: ["profile"],
-    queryFn: () => api.get<ProfileResponse>("/profile").then((r) => r.data),
-  });
-
   const { data: premiumStatus } = useQuery({
     queryKey: ["premium", "status"],
     queryFn: () => getPremiumStatus().then((r) => r.data),
@@ -121,12 +107,20 @@ export default function AccountPage() {
     }) => followApi.setNotifications(companyId, enabled),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: ["me", "following"] }),
+    onError: (error) =>
+      toast.error("Couldn't update notifications", {
+        description: apiErrorMessage(error, "Please try again."),
+      }),
   });
 
   const unfollowMutation = useMutation({
     mutationFn: (companyId: string) => followApi.unfollow(companyId),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: ["me", "following"] }),
+    onError: (error) =>
+      toast.error("Couldn't unfollow", {
+        description: apiErrorMessage(error, "Please try again."),
+      }),
   });
 
   const followedCompanies = followingQuery.data?.items ?? [];
@@ -221,35 +215,8 @@ export default function AccountPage() {
           className="space-y-6"
         >
           {/* ── Profile card ─────────────────────────────────────────────── */}
-          <motion.section
-            variants={fadeInUp}
-            className="relative rounded-xl border border-border bg-surface p-6 shadow-sm"
-          >
-            <div className="flex items-start gap-4">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 border border-border">
-                <User className="h-6 w-6 text-link" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-lg font-semibold text-foreground">
-                  {profile?.firstName || profile?.lastName
-                    ? `${profile.firstName ?? ""} ${profile.lastName ?? ""}`.trim()
-                    : "Your Profile"}
-                </h3>
-                <p className="text-sm text-muted-foreground mt-0.5">
-                  {profile?.email ?? "—"}
-                </p>
-                {profile?.phoneNumber && (
-                  <p className="text-sm text-muted-foreground">
-                    {profile.phoneNumber}
-                  </p>
-                )}
-                {profile?.address && (
-                  <p className="text-sm text-muted-foreground mt-0.5">
-                    {profile.address}
-                  </p>
-                )}
-              </div>
-            </div>
+          <motion.section variants={fadeInUp}>
+            <ProfileCard />
           </motion.section>
 
           {/* ── Plan card ────────────────────────────────────────────────── */}
@@ -614,6 +581,22 @@ export default function AccountPage() {
               </div>
             )}
           </motion.section>
+
+          {/* ── Privacy ──────────────────────────────────────────────────── */}
+          <motion.section variants={fadeInUp}>
+            <PrivacyCard />
+          </motion.section>
+
+          <p className="text-sm text-muted-foreground">
+            Password, signed-in sessions and trusted devices are on the{" "}
+            <Link
+              href="/account/security"
+              className="font-medium text-link underline-offset-4 hover:underline"
+            >
+              Security
+            </Link>{" "}
+            page.
+          </p>
         </motion.div>
       </div>
     </div>

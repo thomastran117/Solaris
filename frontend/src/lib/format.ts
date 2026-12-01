@@ -50,3 +50,25 @@ export function formatMoney(amount: number, currency = "USD"): string {
   }
   return formatter.format(amount);
 }
+
+const RELATIVE = new Intl.RelativeTimeFormat(LOCALE, { numeric: "auto" });
+
+/**
+ * "5 minutes ago", "yesterday", "3 weeks ago". Depends on the visitor's clock, so use
+ * it only in client-rendered views (account pages), never in server HTML.
+ */
+export function formatRelativeTime(
+  iso: string,
+  now: number = Date.now()
+): string {
+  const seconds = Math.round((new Date(iso).getTime() - now) / 1000);
+  const abs = Math.abs(seconds);
+  if (abs < 60) return "just now";
+  if (abs < 3600) return RELATIVE.format(Math.round(seconds / 60), "minute");
+  if (abs < 86_400) return RELATIVE.format(Math.round(seconds / 3600), "hour");
+  if (abs < 7 * 86_400)
+    return RELATIVE.format(Math.round(seconds / 86_400), "day");
+  if (abs < 30 * 86_400)
+    return RELATIVE.format(Math.round(seconds / (7 * 86_400)), "week");
+  return formatCalendarDate(iso);
+}

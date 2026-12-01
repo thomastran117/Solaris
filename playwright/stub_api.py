@@ -207,8 +207,49 @@ def ok(data):
     return 200, {"success": True, "message": "ok", "data": data, "error": None, "meta": None}
 
 
-def err(status, code):
-    return status, {"success": False, "message": code, "data": None, "error": {"code": code}, "meta": None}
+GENERIC_MESSAGES = {400: "Bad request", 401: "Unauthorized", 403: "Forbidden", 404: "Requested resoure is not found",
+                    409: "Conflict", 429: "Too many requests"}
+
+
+def err(status, code, message=None, detail=None):
+    """The backend envelope: a human `message` (often generic), a stable `error.code`,
+    and the specific text in `error.details.detail`."""
+    details = {"detail": detail} if detail else None
+    return status, {"success": False, "message": message or GENERIC_MESSAGES.get(status, code), "data": None,
+                    "error": {"code": code, "details": details}, "meta": None}
+
+
+# One-time link fixtures: "good" works once, "old" has expired, "used" was already redeemed.
+SPENT_LINKS: set[str] = set()
+LINK_ERRORS = {"old": ("TOKEN_EXPIRED", "This link has expired."),
+               "used": ("TOKEN_USED", "This link has already been used.")}
+
+
+def redeem(kind: str, token: str | None):
+    """Returns None for a good link, or the (code, message) failure."""
+    if token in LINK_ERRORS:
+        return LINK_ERRORS[token]
+    if token == "good":
+        key = f"{kind}:{token}"
+        if kind == "reset" and key in SPENT_LINKS:
+            return LINK_ERRORS["used"]
+        if kind == "reset":
+            SPENT_LINKS.add(key)
+        return None
+    return ("TOKEN_INVALID", "This link is invalid.")
+
+
+def sessions_for(user):
+    return [
+        {"id": "s-current", "browser": "Chrome", "os": "Windows", "deviceType": "DESKTOP",
+         "ipAddress": "203.0.113.5", "createdAt": NOW, "lastUsedAt": NOW, "current": True},
+        {"id": "s-other", "browser": "Safari", "os": "iOS", "deviceType": "MOBILE",
+         "ipAddress": "198.51.100.7", "createdAt": NOW, "lastUsedAt": NOW, "current": False},
+    ]
+
+
+DEVICES = [{"id": "d-1", "fingerprint": "fp", "deviceType": "DESKTOP", "browser": "Firefox", "os": "Linux",
+            "lastIp": "192.0.2.1", "createdAt": NOW, "lastSeenAt": NOW}]
 
 
 MP = r"[^/]+"
@@ -298,8 +339,11 @@ class Handler(BaseHTTPRequestHandler):
             user = bearer_user(self.headers)
             if not user:
                 return self._send(*err(401, "UNAUTHORIZED"))
-            return self._send(*ok({"id": user["sub"], "email": user["email"], "firstName": user["firstName"],
-                                   "lastName": user["lastName"], "phoneNumber": None, "address": None, "tier": "FREE"}))
+            profile = {"id": user["sub"], "email": user["email"], "firstName": user["firstName"],
+                       "lastName": user["lastName"], "phoneNumber": None, "address": None, "tier": "FREE"}
+            if self.command == "PATCH":
+                profile.update({k: v for k, v in (body or {}).items() if k in profile})
+            return self._send(*ok(profile))
         # Opt-in seller session (cookie refreshToken=vendor): owner of COMPANY_ID with
         # every capability, for exercising the seller workspace.
         if path == "/api/companies/mine":
@@ -311,9 +355,12 @@ class Handler(BaseHTTPRequestHandler):
                 "MANAGE_COMPANY", "MANAGE_PRODUCTS", "MANAGE_INVENTORY", "MANAGE_PROMOTIONS",
                 "MANAGE_QUOTES", "FULFILL_ORDERS", "READ_PRODUCTS", "READ_ANALYTICS",
             ]}))
+        link_token = (body or {}).get("token") or (query.get("token") or [None])[0]
         if path in ("/api/auth/login", "/api/auth/verify-device") and self.command == "POST":
-            if path == "/api/auth/verify-device" and query.get("token") != ["good"]:
-                return self._send(*err(400, "This device link has expired."))
+            if path == "/api/auth/verify-device":
+                failure = redeem("device", link_token)
+                if failure:
+                    return self._send(*err(400, failure[0], failure[1]))
             # Password login signs in whichever fixture user owns the email (Sam by default).
             base = USER_BY_EMAIL.get((body or {}).get("email", ""), "valid")
             user = USERS[base]
@@ -322,9 +369,40 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/auth/signup" and self.command == "POST":
             return self._send(201, ok({"message": "Verification email sent"})[1])
         if path == "/api/auth/verify" and self.command == "POST":
-            if query.get("token") == ["good"]:
-                return self._send(*ok({"message": "Email verified successfully."}))
-            return self._send(*err(400, "This verification link has expired."))
+            failure = redeem("email", link_token)
+            if failure:
+                return self._send(*err(400, failure[0], failure[1]))
+            return self._send(*ok({"message": "Email verified successfully."}))
+        if path in ("/api/auth/verify/resend", "/api/auth/password/forgot") and self.command == "POST":
+            return self._send(202, ok({"message": "If that account exists, we've sent a link."})[1])
+        if path == "/api/auth/password/reset" and self.command == "POST":
+            failure = redeem("reset", link_token)
+            if failure:
+                return self._send(*err(400, failure[0], failure[1]))
+            return self._send(*ok({"message": "Password updated. Sign in with your new password."}))
+        if path == "/api/auth/password/change" and self.command == "POST":
+            if not bearer_user(self.headers):
+                return self._send(*err(401, "UNAUTHORIZED"))
+            if (body or {}).get("currentPassword") != "correct horse battery":
+                return self._send(*err(403, "CURRENT_PASSWORD_INCORRECT", "Your current password is incorrect."))
+            return self._send(*ok({"message": "Password changed. Other devices have been signed out."}))
+        if path == "/api/auth/sessions" and self.command == "GET":
+            user = bearer_user(self.headers)
+            return self._send(*ok(sessions_for(user))) if user else self._send(*err(401, "UNAUTHORIZED"))
+        if path == "/api/auth/sessions/revoke-others" and self.command == "POST":
+            return self._send(*ok({"message": "Signed out of all other sessions."}))
+        if path.startswith("/api/auth/sessions/") and self.command == "DELETE":
+            if path.rsplit("/", 1)[1] == "s-other":
+                return self._send(*ok(None))
+            return self._send(*err(404, "RESOURCE_NOT_FOUND"))
+        if path == "/api/auth/devices" and self.command == "GET":
+            return self._send(*ok(DEVICES)) if bearer_user(self.headers) else self._send(*err(401, "UNAUTHORIZED"))
+        if path.startswith("/api/auth/devices/") and self.command == "DELETE":
+            return self._send(*ok(None))
+        if path == "/api/users/me/preferences" and self.command == "GET":
+            return self._send(*ok({"trackingOptOut": False}))
+        if path == "/api/users/me/preferences/tracking" and self.command == "PUT":
+            return self._send(*ok(None))
         if path == "/api/pricing/quote" and self.command == "POST":
             return self._send(*ok(quote_for(body)))
         if path == "/api/addresses":
@@ -352,6 +430,9 @@ class Handler(BaseHTTPRequestHandler):
 
     do_GET = _route
     do_POST = _route
+    do_PUT = _route
+    do_PATCH = _route
+    do_DELETE = _route
 
 
 def main():

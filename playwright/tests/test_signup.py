@@ -38,16 +38,26 @@ async def test_login_links_to_signup_keeping_next(page, base_url):
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    "token,heading",
-    [("good", "Email verified"), ("used", "We couldn't verify your email")],
+    "link,heading",
+    [
+        ("#token=good", "Email verified"),
+        ("#token=used", "This email is already verified"),
+        ("#token=old", "This verification link has expired"),
+        ("#token=nonsense", "We couldn't verify your email"),
+        # Emails sent before the fragment form still work.
+        ("?token=good", "Email verified"),
+    ],
 )
-async def test_verify_email_link(page, base_url, token, heading):
-    await page.goto(f"{base_url}/verify-email?token={token}")
+async def test_verify_email_link(page, base_url, link, heading):
+    await page.goto(f"{base_url}/verify-email{link}")
     await expect(page.get_by_role("heading", name=heading)).to_be_visible()
+    # The token is sent in the body and scrubbed from the address bar.
+    assert "token=" not in page.url
+    assert _logged("/api/auth/verify")[-1]["body"] == {"token": link.split("=", 1)[1]}
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_verify_device_link_signs_in(page, base_url):
-    await page.goto(f"{base_url}/verify-device?token=good")
+    await page.goto(f"{base_url}/verify-device#token=good")
     await page.wait_for_url(f"{base_url}/")
     await expect(page.get_by_role("button", name="Account menu")).to_be_visible()
