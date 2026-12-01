@@ -32,7 +32,8 @@ async def test_filters_and_sort_survive_a_reload(page, base_url):
 async def test_a_failed_search_shows_an_error_not_an_empty_result(page, base_url):
     await page.goto(f"{base_url}/browse?q=outage")
 
-    await expect(page.get_by_role("alert")).to_contain_text("Search is unavailable")
+    # Next.js renders its own (empty) route announcer with role="alert"; match the error state.
+    await expect(page.get_by_role("alert").filter(has_text="Search is unavailable")).to_be_visible()
     await expect(page.get_by_role("button", name=re.compile("Try again"))).to_be_visible()
     await expect(page.get_by_text("No products found")).to_have_count(0)
 
