@@ -17,7 +17,6 @@ import backend.dtos.requests.support.UpdateTicketStatusRequest;
 import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.support.TicketMessageResponse;
 import backend.dtos.responses.support.TicketResponse;
-import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.Order;
 import backend.models.core.SupportTicket;
@@ -75,7 +74,8 @@ public class SupportTicketServiceImpl implements SupportTicketService {
             order = orderRepository.findById(request.orderId())
                     .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + request.orderId()));
             if (!SecurityUtils.isStaff(actor) && !order.getUser().getId().equals(actorUserId)) {
-                throw new ForbiddenException();
+                // Not the caller's: answer exactly as for a missing id (no existence oracle).
+                throw new ResourceNotFoundException("Order not found: " + request.orderId());
             }
         }
 
@@ -124,7 +124,8 @@ public class SupportTicketServiceImpl implements SupportTicketService {
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket not found: " + ticketId));
 
         if (!SecurityUtils.isStaff(actor) && !ticket.getCustomer().getId().equals(actorUserId)) {
-            throw new ForbiddenException();
+            // Not the caller's: answer exactly as for a missing id (no existence oracle).
+            throw new ResourceNotFoundException("Ticket not found: " + ticketId);
         }
 
         return toResponse(ticket);
@@ -141,7 +142,8 @@ public class SupportTicketServiceImpl implements SupportTicketService {
 
         boolean isStaff = SecurityUtils.isStaff(author);
         if (!isStaff && !ticket.getCustomer().getId().equals(authorUserId)) {
-            throw new ForbiddenException();
+            // Not the caller's: answer exactly as for a missing id (no existence oracle).
+            throw new ResourceNotFoundException("Ticket not found: " + ticketId);
         }
 
         if (ticket.getStatus() == TicketStatus.CLOSED) {

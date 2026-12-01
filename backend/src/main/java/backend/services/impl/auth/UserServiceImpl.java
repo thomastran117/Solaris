@@ -100,8 +100,15 @@ public class UserServiceImpl implements UserService {
         }
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
+        UserRole previous = user.getRole();
         user.setRole(role);
-        return userRepository.save(user);
+        User saved = userRepository.save(user);
+        if (previous != role) {
+            // Access tokens carry the role claim that @RequireAuth(roles) trusts. End every
+            // session so the old role stops working now, not when its tokens expire.
+            tokenService.revokeAllRefreshTokensForUser(userId);
+        }
+        return saved;
     }
 
     @Override

@@ -141,7 +141,7 @@ class AuthTokenIT extends AbstractIntegrationIT {
     }
 
     @Test
-    void removeDevice_validToken_otherUsersDevice_returns403() throws Exception {
+    void removeDevice_validToken_otherUsersDevice_returns404() throws Exception {
         User owner  = createActiveUser("owner@example.com", "Password123!");
         User other  = createActiveUser("other@example.com", "Password123!");
         registerKnownDevice(owner);
@@ -150,7 +150,7 @@ class AuthTokenIT extends AbstractIntegrationIT {
 
         mockMvc.perform(delete(DEVICES_URL + "/" + deviceId)
                         .header("Authorization", bearer(accessTokenFor(other))))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 
     @Test

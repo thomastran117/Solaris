@@ -2,7 +2,6 @@ package backend.services.impl.auth;
 
 import backend.configurations.environment.EnvironmentSetting;
 import backend.exceptions.http.BadRequestException;
-import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.http.ClientInfo;
 import backend.http.DeviceType;
@@ -259,14 +258,14 @@ class DeviceServiceImplTest {
     }
 
     @Test
-    void removeDevice_nonOwner_throwsForbidden() {
+    void removeDevice_nonOwner_throwsNotFound() {
         User owner = new User();
         owner.setId(TestIds.uuid(1));
         UserDevice device = new UserDevice();
         device.setUser(owner);
         when(userDeviceRepository.findById(TestIds.uuid(10))).thenReturn(Optional.of(device));
 
-        assertThrows(ForbiddenException.class,
+        assertThrows(ResourceNotFoundException.class,
                 () -> service.removeDevice(TestIds.uuid(2), TestIds.uuid(10)));
         verify(userDeviceRepository, never()).deleteById(any());
     }

@@ -20,7 +20,6 @@ import backend.dtos.requests.support.CreateTicketRequest;
 import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.issue.OrderIssueResponse;
 import backend.exceptions.http.BadRequestException;
-import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.Order;
 import backend.models.core.OrderIssue;
@@ -97,7 +96,8 @@ public class OrderIssueServiceImpl implements OrderIssueService {
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
 
         if (!SecurityUtils.isStaff(reporter) && !order.getUser().getId().equals(reporterUserId)) {
-            throw new ForbiddenException();
+            // Not the caller's: answer exactly as for a missing id (no existence oracle).
+            throw new ResourceNotFoundException("Order not found: " + orderId);
         }
 
         OrderIssue issue = new OrderIssue();
@@ -138,7 +138,8 @@ public class OrderIssueServiceImpl implements OrderIssueService {
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
 
         if (!SecurityUtils.isStaff(actor) && !order.getUser().getId().equals(actorUserId)) {
-            throw new ForbiddenException();
+            // Not the caller's: answer exactly as for a missing id (no existence oracle).
+            throw new ResourceNotFoundException("Order not found: " + orderId);
         }
 
         return issueRepository.findAllByOrderId(orderId).stream().map(this::toResponse).toList();

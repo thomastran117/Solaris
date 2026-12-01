@@ -600,6 +600,27 @@ class MarketplaceAnalyticsIT extends AbstractIntegrationIT {
     }
 
     @Test
+    void resolveBreach_breachInAnotherMarketplace_returns404_andStaysOpen() throws Exception {
+        // Operator A resolving a breach that belongs to a vendor of marketplace B.
+        User operatorA = createActiveUser("ma-cross-op-a@example.com", "Password1!");
+        User operatorB = createActiveUser("ma-cross-op-b@example.com", "Password1!");
+        User vendorOwner = createActiveUser("ma-cross-vendor@example.com", "Password1!");
+        Company marketplaceA = createMarketplace(operatorA);
+        Company marketplaceB = createMarketplace(operatorB);
+        MarketplaceVendor vendorOfB = createVendor(marketplaceB, createVendorCompany(vendorOwner));
+        VendorSLAPolicy policy = policyRepository.save(newPolicy(marketplaceB.getId(), "Cross Policy", true));
+        VendorSLABreach breach = breachRepository.save(newBreach(vendorOfB.getId(), policy.getId(), null));
+
+        mockMvc.perform(post("/marketplaces/" + marketplaceA.getId() + "/sla/breaches/" + breach.getId() + "/resolve")
+                        .header("Authorization", bearer(accessTokenFor(operatorA))))
+                .andExpect(status().isNotFound());
+
+        org.junit.jupiter.api.Assertions.assertNull(
+                breachRepository.findById(breach.getId()).orElseThrow().getResolvedAt(),
+                "another marketplace's breach must stay open");
+    }
+
+    @Test
     void resolveBreach_unknownBreach_returns404() throws Exception {
         User operator = createActiveUser("ma-resolve-op3@example.com", "Password1!");
         Company marketplace = createMarketplace(operator);

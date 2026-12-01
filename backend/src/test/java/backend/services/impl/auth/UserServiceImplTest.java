@@ -191,6 +191,28 @@ class UserServiceImplTest {
     }
 
     @Test
+    void setRole_change_revokesEverySession() {
+        User user = makeUser(TestIds.uuid(1), UserRole.USER, UserStatus.ACTIVE);
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+        when(userRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.setRole(TestIds.uuid(1), UserRole.ADMIN);
+
+        verify(tokenService).revokeAllRefreshTokensForUser(TestIds.uuid(1));
+    }
+
+    @Test
+    void setRole_sameRole_keepsSessions() {
+        User user = makeUser(TestIds.uuid(1), UserRole.ADMIN, UserStatus.ACTIVE);
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+        when(userRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.setRole(TestIds.uuid(1), UserRole.ADMIN);
+
+        verify(tokenService, never()).revokeAllRefreshTokensForUser(any());
+    }
+
+    @Test
     void setRole_nullRole_throwsForbidden() {
         assertThrows(ForbiddenException.class,
                 () -> service.setRole(TestIds.uuid(1), null));

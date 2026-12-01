@@ -95,7 +95,7 @@ class OrderIssueIT extends AbstractIntegrationIT {
     }
 
     @Test
-    void openIssue_returns403ForNonOwner() throws Exception {
+    void openIssue_returns404ForNonOwner() throws Exception {
         User customer = createActiveUser("issue-open-403-cust@example.com", "Password1!");
         User other = createActiveUser("issue-open-403-other@example.com", "Password1!");
         Order order = createOrder(customer, OrderStatus.DELIVERED);
@@ -105,7 +105,7 @@ class OrderIssueIT extends AbstractIntegrationIT {
                         .content("{\"type\":\"DAMAGED\",\"openTicket\":false}")
                         .header("Authorization", bearer(accessTokenFor(other)))
                         .header("User-Agent", TEST_USER_AGENT))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -159,7 +159,7 @@ class OrderIssueIT extends AbstractIntegrationIT {
     }
 
     @Test
-    void getIssuesByOrder_returns403ForNonOwner() throws Exception {
+    void getIssuesByOrder_returns404ForNonOwner() throws Exception {
         User customer = createActiveUser("issue-list-403-cust@example.com", "Password1!");
         User other = createActiveUser("issue-list-403-other@example.com", "Password1!");
         Order order = createOrder(customer, OrderStatus.DELIVERED);
@@ -167,7 +167,7 @@ class OrderIssueIT extends AbstractIntegrationIT {
         mockMvc.perform(get("/orders/{oid}/issues", order.getId())
                         .header("Authorization", bearer(accessTokenFor(other)))
                         .header("User-Agent", TEST_USER_AGENT))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isNotFound());
     }
 
     @Test

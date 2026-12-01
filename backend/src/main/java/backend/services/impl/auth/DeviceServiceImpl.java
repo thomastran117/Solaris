@@ -2,7 +2,6 @@ package backend.services.impl.auth;
 
 import backend.configurations.environment.EnvironmentSetting;
 import backend.exceptions.http.BadRequestException;
-import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.http.ClientInfo;
 import backend.http.DeviceType;
@@ -145,7 +144,8 @@ public class DeviceServiceImpl implements DeviceService {
         UserDevice device = userDeviceRepository.findById(deviceId)
                 .orElseThrow(() -> new ResourceNotFoundException("Device not found."));
         if (!device.getUser().getId().equals(userId)) {
-            throw new ForbiddenException("You do not have permission to remove this device.");
+            // Not the caller's: answer exactly as for a missing id (no existence oracle).
+            throw new ResourceNotFoundException("Device not found.");
         }
         userDeviceRepository.deleteById(deviceId);
     }

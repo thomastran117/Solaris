@@ -1,8 +1,11 @@
 package backend.services.impl.orders;
 
 import backend.events.order.DeliveryLocationEvent;
+import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.Order;
+import backend.models.enums.CompanyCapability;
+import backend.models.enums.CompanyRole;
 import backend.models.enums.OrderStatus;
 import backend.repositories.OrderRepository;
 import backend.repositories.UserRepository;
@@ -176,11 +179,17 @@ class DeliveryServiceImplTest {
 
     // ── assignDriver ──────────────────────────────────────────────────────────
 
+    private void eligibleDriver(UUID companyId, UUID driver) {
+        when(companyAccessService.resolveRole(companyId, driver)).thenReturn(Optional.of(CompanyRole.EMPLOYEE));
+        when(companyAccessService.roleHas(CompanyRole.EMPLOYEE, CompanyCapability.FULFILL_ORDERS)).thenReturn(true);
+    }
+
     @Test
     void assignDriver_setsDriverIdAndSavesOrder() {
         UUID companyId = UUID.randomUUID();
         UUID newDriver = UUID.randomUUID();
-        when(orderRepository.findByIdAndProductCompanyId(orderId, companyId)).thenReturn(Optional.of(order));
+        eligibleDriver(companyId, newDriver);
+        when(orderService.findExclusiveCompanyOrder(companyId, orderId)).thenReturn(order);
 
         service.assignDriver(companyId, orderId, newDriver, UUID.randomUUID());
 
@@ -192,7 +201,8 @@ class DeliveryServiceImplTest {
     void assignDriver_pushesAssignmentToDriver() {
         UUID companyId = UUID.randomUUID();
         UUID newDriver = UUID.randomUUID();
-        when(orderRepository.findByIdAndProductCompanyId(orderId, companyId)).thenReturn(Optional.of(order));
+        eligibleDriver(companyId, newDriver);
+        when(orderService.findExclusiveCompanyOrder(companyId, orderId)).thenReturn(order);
 
         service.assignDriver(companyId, orderId, newDriver, UUID.randomUUID());
 
@@ -203,10 +213,25 @@ class DeliveryServiceImplTest {
     }
 
     @Test
-    void assignDriver_throwsResourceNotFoundWhenOrderMissing() {
+    void assignDriver_throwsResourceNotFoundWhenOrderMissingOrShared() {
         UUID companyId = UUID.randomUUID();
-        when(orderRepository.findByIdAndProductCompanyId(any(), any())).thenReturn(Optional.empty());
+        eligibleDriver(companyId, driverId);
+        when(orderService.findExclusiveCompanyOrder(companyId, orderId))
+                .thenThrow(new ResourceNotFoundException("Order not found"));
         assertThrows(ResourceNotFoundException.class,
                 () -> service.assignDriver(companyId, orderId, driverId, UUID.randomUUID()));
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void assignDriver_rejectsAUserWhoIsNotAMemberOfTheCompany() {
+        UUID companyId = UUID.randomUUID();
+        UUID outsider = UUID.randomUUID();
+        when(companyAccessService.resolveRole(companyId, outsider)).thenReturn(Optional.empty());
+
+        assertThrows(BadRequestException.class,
+                () -> service.assignDriver(companyId, orderId, outsider, UUID.randomUUID()));
+        verify(orderService, never()).findExclusiveCompanyOrder(any(), any());
+        verify(messagingTemplate, never()).convertAndSendToUser(anyString(), anyString(), anyString());
     }
 }

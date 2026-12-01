@@ -1190,6 +1190,16 @@ public class OrderServiceImpl implements OrderService {
                 order.setShipCountry(request.getShipCountry());
                 order.setShipPhoneNumber(request.getShipPhoneNumber());
             } else {
+                // Every item must be collected from its own seller: another company's
+                // store is not a valid pickup point (and must not receive the order).
+                UUID locationCompanyId = resolvedPickupLocation.getCompany().getId();
+                boolean allFromLocationCompany = orderItems.stream()
+                        .map(this::findOwningCompanyId)
+                        .allMatch(locationCompanyId::equals);
+                if (!allFromLocationCompany) {
+                    throw new BadRequestException(
+                            "The selected pickup location does not belong to the seller of every item");
+                }
                 order.setPickupLocation(resolvedPickupLocation);
                 order.setPickupLocationName(resolvedPickupLocation.getName());
             }
@@ -3385,6 +3395,9 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        // Order-level fulfilment acts on every item; a mixed-vendor order must not be
+        // advanced (or its tracking overwritten) by one of its vendors.
+        requireExclusiveCompanyOrder(order, orderId, companyId);
 
         validateTransition(order, OrderStatus.PACKED, OrderStatus.PAID);
 
@@ -3409,6 +3422,9 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        // Order-level fulfilment acts on every item; a mixed-vendor order must not be
+        // advanced (or its tracking overwritten) by one of its vendors.
+        requireExclusiveCompanyOrder(order, orderId, companyId);
 
         if (order.getFulfillmentMethod() != FulfillmentMethod.PICKUP) {
             throw new BadRequestException("This order is not a pickup order");
@@ -3443,6 +3459,9 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        // Order-level fulfilment acts on every item; a mixed-vendor order must not be
+        // advanced (or its tracking overwritten) by one of its vendors.
+        requireExclusiveCompanyOrder(order, orderId, companyId);
 
         if (order.getFulfillmentMethod() == FulfillmentMethod.PICKUP) {
             throw new BadRequestException("Cannot ship a pickup order — use the pickup-ready endpoint instead");
@@ -3453,6 +3472,14 @@ public class OrderServiceImpl implements OrderService {
         Set<UUID> targetItemIds = (request.itemIds() != null && !request.itemIds().isEmpty())
                 ? new java.util.HashSet<>(request.itemIds())
                 : null;
+        if (targetItemIds != null) {
+            Set<UUID> orderItemIds = order.getItems().stream()
+                    .map(OrderItem::getId)
+                    .collect(java.util.stream.Collectors.toSet());
+            if (!orderItemIds.containsAll(targetItemIds)) {
+                throw new BadRequestException("itemIds contains items that are not part of this order");
+            }
+        }
 
         for (OrderItem item : order.getItems()) {
             if (item.getFulfillmentStatus() != FulfillmentStatus.PACKED) continue;
@@ -3509,6 +3536,9 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        // Order-level fulfilment acts on every item; a mixed-vendor order must not be
+        // advanced (or its tracking overwritten) by one of its vendors.
+        requireExclusiveCompanyOrder(order, orderId, companyId);
 
         if (order.getFulfillmentMethod() == FulfillmentMethod.PICKUP) {
             validateTransition(order, OrderStatus.DELIVERED, OrderStatus.PACKED);
@@ -3675,6 +3705,10 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     public CompanyOrderResponse initiateReturn(UUID companyId, UUID orderId, UUID ownerId, ReturnOrderRequest request) {
+        // Check membership before reading the order, so a non-member cannot tell existing
+        // order ids (404) from foreign companies (403). ReturnService re-checks.
+        companyAccessService.require(companyId, ownerId, CompanyCapability.FULFILL_ORDERS);
+
         // Load order to translate legacy itemIds → BuyerReturnItemRequest list with full quantities
         Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
@@ -4055,6 +4089,15 @@ public class OrderServiceImpl implements OrderService {
             });
         }
         return r;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Order findExclusiveCompanyOrder(UUID companyId, UUID orderId) {
+        Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        requireExclusiveCompanyOrder(order, orderId, companyId);
+        return order;
     }
 
     private void requireExclusiveCompanyOrder(Order order, UUID orderId, UUID companyId) {

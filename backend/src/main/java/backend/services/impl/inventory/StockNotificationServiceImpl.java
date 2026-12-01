@@ -5,7 +5,6 @@ import backend.dtos.requests.inventory.SubscribeBackInStockRequest;
 import backend.dtos.responses.inventory.StockNotificationResponse;
 import backend.events.inventory.StockRestoredEvent;
 import backend.events.notification.NotificationEvent;
-import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.Product;
 import backend.models.core.ProductVariant;
@@ -115,7 +114,8 @@ public class StockNotificationServiceImpl implements StockNotificationService {
                 .orElseThrow(() -> new ResourceNotFoundException("Notification not found with id: " + notificationId));
 
         if (!notification.getUser().getId().equals(userId)) {
-            throw new ForbiddenException("You do not own this notification");
+            // Not the caller's: answer exactly as for a missing id (no existence oracle).
+            throw new ResourceNotFoundException("Notification not found with id: " + notificationId);
         }
 
         notification.setStatus(NotificationStatus.CANCELLED);
