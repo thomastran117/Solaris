@@ -104,14 +104,31 @@ export function AuthDivider() {
   );
 }
 
-/* eslint-disable shopwave/no-raw-palette -- Google's brand colours must not follow the theme */
+/* eslint-disable shopwave/no-raw-palette -- provider brand colours must not follow the theme */
 const GOOGLE = {
   blue: "#4285F4",
   green: "#34A853",
   yellow: "#FBBC05",
   red: "#EA4335",
 };
+const MICROSOFT = {
+  red: "#F25022",
+  green: "#7FBA00",
+  blue: "#00A4EF",
+  yellow: "#FFB900",
+};
 /* eslint-enable shopwave/no-raw-palette */
+
+export function MicrosoftIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="size-4">
+      <path fill={MICROSOFT.red} d="M1 1h10.5v10.5H1z" />
+      <path fill={MICROSOFT.green} d="M12.5 1H23v10.5H12.5z" />
+      <path fill={MICROSOFT.blue} d="M1 12.5h10.5V23H1z" />
+      <path fill={MICROSOFT.yellow} d="M12.5 12.5H23V23H12.5z" />
+    </svg>
+  );
+}
 
 export function GoogleIcon() {
   return (

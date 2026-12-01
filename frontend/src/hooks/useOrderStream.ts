@@ -3,9 +3,19 @@ import { fetchEventSource } from "@microsoft/fetch-event-source";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAppStore } from "../stores/hooks";
 import Environment from "../configuration/Environment";
-import type { DriverLocation, Order, SseStatusUpdateEvent } from "../types/order";
+import { refreshSession } from "../api/session";
+import type {
+  DriverLocation,
+  Order,
+  SseStatusUpdateEvent,
+} from "../types/order";
 
-const TERMINAL_STATUSES = new Set(["DELIVERED", "CANCELLED", "REFUNDED", "FAILED"]);
+const TERMINAL_STATUSES = new Set([
+  "DELIVERED",
+  "CANCELLED",
+  "REFUNDED",
+  "FAILED",
+]);
 
 export function useOrderStream(orderId: string | undefined): {
   connected: boolean;
@@ -14,10 +24,16 @@ export function useOrderStream(orderId: string | undefined): {
   const qc = useQueryClient();
   const store = useAppStore();
   const [connected, setConnected] = useState(false);
-  const [driverLocation, setDriverLocation] = useState<DriverLocation | null>(null);
+  const [driverLocation, setDriverLocation] = useState<DriverLocation | null>(
+    null
+  );
   const abortRef = useRef<AbortController | null>(null);
   // Prevents reopening after a terminal status is received.
   const terminatedRef = useRef(false);
+  // One refresh per failed open; reset once a stream opens successfully.
+  const refreshedRef = useRef(false);
+  // The latest openStream while mounted; null after unmount so a late refresh can't reopen.
+  const openStreamRef = useRef<(() => void) | null>(null);
 
   const openStream = useCallback(() => {
     if (!orderId || terminatedRef.current) return;
@@ -33,10 +49,19 @@ export function useOrderStream(orderId: string | undefined): {
       signal: ctrl.signal,
       onopen: async (res) => {
         if (res.ok) {
+          refreshedRef.current = false;
           setConnected(true);
+        } else if (res.status === 401 && !refreshedRef.current) {
+          // Access token expired: refresh once (shared, single-use safe) and reopen.
+          refreshedRef.current = true;
+          ctrl.abort();
+          refreshSession()
+            .then(() => openStreamRef.current?.())
+            .catch(() => {
+              // Session is gone; RequireAuth sends the user to /login.
+            });
         } else if (res.status === 401 || res.status === 403) {
-          // Token expired or revoked — abort immediately to avoid an infinite
-          // reconnect loop. The user will need to re-authenticate.
+          // Still unauthorized after a refresh, or forbidden — stop rather than loop.
           ctrl.abort();
         }
       },
@@ -51,7 +76,9 @@ export function useOrderStream(orderId: string | undefined): {
               terminatedRef.current = true;
               ctrl.abort();
             }
-          } catch { /* ignore */ }
+          } catch {
+            /* ignore */
+          }
           return;
         }
 
@@ -66,7 +93,9 @@ export function useOrderStream(orderId: string | undefined): {
               terminatedRef.current = true;
               ctrl.abort();
             }
-          } catch { /* ignore */ }
+          } catch {
+            /* ignore */
+          }
           return;
         }
 
@@ -99,7 +128,9 @@ export function useOrderStream(orderId: string | undefined): {
                 timestamp: event.occurredAt,
               });
             }
-          } catch { /* ignore */ }
+          } catch {
+            /* ignore */
+          }
           return;
         }
       },
@@ -107,7 +138,10 @@ export function useOrderStream(orderId: string | undefined): {
         setConnected(false);
         // fetchEventSource passes the Response as the error when the server returns
         // a non-2xx status on open. Stop retrying on auth failures.
-        if (err instanceof Response && (err.status === 401 || err.status === 403)) {
+        if (
+          err instanceof Response &&
+          (err.status === 401 || err.status === 403)
+        ) {
           ctrl.abort();
           return; // returning undefined would trigger a retry; void stops it
         }
@@ -123,6 +157,7 @@ export function useOrderStream(orderId: string | undefined): {
     if (!orderId) return;
 
     terminatedRef.current = false;
+    openStreamRef.current = openStream;
     openStream();
 
     const handleVisibility = () => {
@@ -137,6 +172,7 @@ export function useOrderStream(orderId: string | undefined): {
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
+      openStreamRef.current = null;
       document.removeEventListener("visibilitychange", handleVisibility);
       abortRef.current?.abort();
       setConnected(false);

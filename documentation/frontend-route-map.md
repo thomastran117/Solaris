@@ -54,7 +54,8 @@ Per-user data on these pages is never prefetched; it loads in the browser after 
 | # | URL | View | Segment | Mode | PR | Notes |
 |---|---|---|---|---|---|---|
 | 13 | `/login` | `LoginPage.tsx` | `(auth)/login/page.tsx` | Shell | #83, #85 | #85 reads a validated `next` parameter and returns there after login. It also bounces automatically when a session is restored on arrival. Without a valid `next` it goes to `DEFAULT_AFTER_LOGIN`, the storefront home `/` (it was `/dashboard`, the merchant analytics page). The form sends the reCAPTCHA token the backend requires. |
-| 14 | `/auth/google` | `AuthCallback.tsx` | `(auth)/auth/google/page.tsx` | Shell | #83 | Google OAuth popup redirect target. It reads `id_token` from the URL fragment, which never reaches the server, so the page stays client-only. The path must not change because it is the registered redirect URI. Fix: the fallback currently sends the user to the unrouted `/auth`; it becomes `/login`. |
+| 14 | `/auth/google` | `AuthCallback.tsx` | `(auth)/auth/google/page.tsx` | Shell | #83 | Google OAuth popup redirect target. It reads `id_token` and `state` from the URL fragment, which never reaches the server, scrubs the fragment from history, and posts both to the opener; the page stays client-only. The path must not change because it is the registered redirect URI. Sent with `Referrer-Policy: no-referrer`. |
+| 14a | `/auth/microsoft` | `AuthCallback.tsx` | `(auth)/auth/microsoft/page.tsx` | Shell | #90 | Microsoft OAuth popup redirect target; same behaviour as `/auth/google`. Register `<frontend>/auth/microsoft` as a SPA redirect URI on the Microsoft app. |
 | 15 | `/invite/accept/:token` | `InviteAcceptPage.tsx` | `(auth)/invite/accept/[token]/page.tsx` | Shell | #83 | Already redirects anonymous users to `/login?next=<path>`. The round-trip starts working once #85 makes the login page honor `next`. `noindex`. |
 
 ## Customer Account — Guarded (#83 port, #85 boundary)

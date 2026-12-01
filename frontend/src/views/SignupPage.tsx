@@ -6,21 +6,16 @@ import { useRouter } from "next/navigation";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Check, MailCheck, X } from "lucide-react";
-import { authApi, needsDeviceVerification } from "../api/auth";
-import {
-  AuthCard,
-  AuthDivider,
-  FormAlert,
-  GoogleIcon,
-} from "../components/auth/AuthShell";
+import { authApi } from "../api/auth";
+import { AuthCard, FormAlert } from "../components/auth/AuthShell";
 import { Button } from "../components/ui/Button";
 import { Checkbox } from "../components/ui/Checkbox";
 import { Field } from "../components/ui/Field";
 import { Input } from "../components/ui/Input";
 import { PasswordInput } from "../components/ui/PasswordInput";
 import { useCaptcha } from "../hooks/useCaptcha";
-import { useCompleteSignIn, withNext } from "../hooks/useCompleteSignIn";
-import { useGoogleSignIn } from "../hooks/useGoogleSignIn";
+import { withNext } from "../hooks/useCompleteSignIn";
+import { OAuthButtons } from "../components/auth/OAuthButtons";
 import { apiErrorMessage } from "../lib/apiError";
 import { cn } from "../lib/cn";
 import {
@@ -58,11 +53,10 @@ function PasswordChecklist({ password }: { password: string }) {
 
 export default function SignupPage() {
   const router = useRouter();
-  const completeSignIn = useCompleteSignIn();
   const captcha = useCaptcha();
   const [formError, setFormError] = useState<string | null>(null);
   const [sentTo, setSentTo] = useState<string | null>(null);
-  const [googlePending, setGooglePending] = useState(false);
+  const [oauthPending, setOauthPending] = useState(false);
   const [deviceCheck, setDeviceCheck] = useState(false);
 
   const {
@@ -96,25 +90,6 @@ export default function SignupPage() {
       );
     }
   });
-
-  const google = useGoogleSignIn(async (idToken) => {
-    setFormError(null);
-    setGooglePending(true);
-    try {
-      const res = await authApi.google(idToken);
-      if (needsDeviceVerification(res.data)) {
-        setDeviceCheck(true);
-        return;
-      }
-      await completeSignIn(res.data);
-    } catch (error) {
-      setFormError(
-        apiErrorMessage(error, "Google sign-in failed. Please try again.")
-      );
-    } finally {
-      setGooglePending(false);
-    }
-  }, setFormError);
 
   const signInLink = (
     <Link
@@ -239,27 +214,20 @@ export default function SignupPage() {
           type="submit"
           className="w-full"
           loading={isSubmitting}
-          disabled={isSubmitting || googlePending}
+          disabled={isSubmitting || oauthPending}
         >
           Create account
         </Button>
       </form>
 
-      {google.available && (
-        <>
-          <AuthDivider />
-          <Button
-            variant="outline"
-            className="w-full"
-            onClick={google.start}
-            loading={googlePending}
-            disabled={isSubmitting || googlePending}
-          >
-            {!googlePending && <GoogleIcon />}
-            Sign up with Google
-          </Button>
-        </>
-      )}
+      <OAuthButtons
+        mode="signup"
+        disabled={isSubmitting}
+        onPendingChange={setOauthPending}
+        onStart={() => setFormError(null)}
+        onDeviceCheck={() => setDeviceCheck(true)}
+        onError={setFormError}
+      />
     </AuthCard>
   );
 }

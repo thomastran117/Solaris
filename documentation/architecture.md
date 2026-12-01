@@ -53,8 +53,9 @@ The frontend is a Next.js App Router application ([ADR 0001](decisions/0001-next
 The root layout (`src/app/layout.tsx`) renders the Navbar, Footer, and feedback button inside the client providers (`src/app/providers.tsx`):
 
 - `StoreProvider` creates one Redux store per browser session with `makeStore()` and seeds the configured default marketplace. It also binds the store to `src/api/authBridge.ts`, which is how the axios client and session refresh read the access token without a module-level store.
-- `QueryClientProvider` uses `getQueryClient()`: a fresh client per server render and one long-lived client in the browser. Logout clears it.
-- `AuthInitializer` restores the session once per page load through `refreshSession()` (`src/api/session.ts`). Refresh tokens are single-use, so every caller, including the 401 retry interceptor, shares one in-flight refresh request. It does not block rendering: pages render immediately (on the server and in the browser), and `auth.sessionRestored` becomes `true` once the refresh and company lookup have settled.
+- `QueryClientProvider` uses `getQueryClient()`: a fresh client per server render and one long-lived client in the browser. `Providers` binds the browser client to `authBridge` as well, so session code can drop cached data (see [cache isolation](#frontend-session-boundary)).
+- `AuthInitializer` restores the session once per page load through `refreshSession()` (`src/api/session.ts`). Refresh tokens are single-use. Within a tab every caller, including the 401 retry interceptor, shares one in-flight refresh request. Across tabs the request runs inside the Web Lock `shopwave-auth-refresh`. It does not block rendering: pages render immediately (on the server and in the browser), and `auth.sessionRestored` becomes `true` once the refresh and company lookup have settled.
+- `SessionSync` listens on the `shopwave-auth` BroadcastChannel and keeps tabs in step. Its behaviour is described under [frontend session boundary](#frontend-session-boundary).
 - The `(account)` and `(merchant)` layouts wrap their pages in `RequireAuth` and set `noindex`. The guard renders a spinner until `auth.sessionRestored` is `true` (always the case in server HTML, so protected shells never contain private data), then redirects visitors without an access token to `/login?next=<path and query>`. The backend authorizes every API call; the frontend role and capability checks only hide navigation. See [frontend session boundary](#frontend-session-boundary).
 
 Unknown URLs render `src/app/not-found.tsx` with HTTP `404`.
@@ -164,11 +165,27 @@ Replaying a spent refresh token outside a short grace window revokes its session
 The browser holds the access token in memory only. The refresh token lives in the `refreshToken` cookie, which is HttpOnly, host-only and `SameSite` (`Strict` by default), and it is **single-use**: every refresh consumes it and sets a replacement. The frontend therefore never refreshes on the server. The boundary has four layers ([ADR 0001](decisions/0001-nextjs-app-router.md#auth-boundary)):
 
 1. **`frontend/src/proxy.ts` (optimistic).** For protected paths it returns `307` to `/login?next=<path and query>` when the `refreshToken` cookie is absent. It never calls the backend or reads the cookie's value.
-   - The protected prefixes live in `src/lib/routes.ts`: `/account`, `/admin`, `/b2b`, `/dashboard`, `/feed`, `/feedback`, `/following`, `/lists` except `/lists/public/`, `/loyalty`, `/orders`, and `/price-watches`.
+   - The protected prefixes live in `src/lib/routes.ts`: `/account`, `/admin`, `/b2b`, `/checkout`, `/dashboard`, `/feed`, `/feedback`, `/following`, `/lists` except `/lists/public/`, `/loyalty`, `/orders`, and `/price-watches`.
    - The proxy matcher repeats these prefixes as literals, and a unit test keeps the two in sync.
 2. **`RequireAuth` (authoritative in the frontend).** It waits for the browser's session restore, then sends visitors without a valid session (missing, expired, or revoked cookie) to `/login?next=…`. Protected HTML is only a spinner, so it never contains private data.
-3. **Login page.** After a password or Google sign-in it navigates to `next`. It also navigates there immediately when a session is already restored. `next` must pass `safeNextPath()` (`src/lib/safeRedirect.ts`): only same-origin relative paths are honoured, and absolute, protocol-relative, backslash, control-character, and `/login`/`/auth/*` values fall back to `/dashboard`.
+3. **Login page.** After a password, Google or Microsoft sign-in it navigates to `next`. It also navigates there immediately when a session is already restored. `next` must pass `safeNextPath()` (`src/lib/safeRedirect.ts`): only same-origin relative paths are honoured, and absolute, protocol-relative, backslash, control-character, and `/login`/`/auth/*` values fall back to `/` (`DEFAULT_AFTER_LOGIN`).
 4. **Backend.** It authorizes every API call. Roles, company membership, and tenant scope are never decided by the frontend.
+
+#### Session lifecycle in the browser
+
+- **Only `401` refreshes.** The axios interceptor refreshes and retries once on `401`. A `403` is a permission decision and is returned as is; refreshing would burn a single-use token for nothing. `/auth/*` calls are never retried, so a failed login keeps its error envelope. The order SSE stream refreshes once on `401` and then reopens.
+- **Ending a session** (`endSession()` in `src/api/session.ts`) clears the credentials. If someone was signed in, it also clears every cached query and mutation. Logout calls it and tells the other tabs. A failed refresh calls it without telling them, because one tab's failure says nothing certain about the others. An anonymous visitor's cache holds only public, server-hydrated data and is kept.
+- **Cross-tab sync.** `SessionSync` acts on two messages from other tabs:
+  - `signed-out`: the session ends in this tab too, so protected pages go to `/login?next=…`.
+  - `signed-in` for a different user, or while this tab is anonymous: the tab restores the session from the shared cookie and reloads the company membership.
+  Messages never carry tokens.
+- **User switch.** The access token's `sub` is kept as `auth.userId`. When a sign-in or refresh yields a different user than the one cached in the tab, `switchUserData()` wipes and refetches every query, so nothing of the previous user stays on screen. `clear()` alone would leave mounted components showing their last result.
+- **OAuth popups** (`useOAuthPopup`). They follow the nonce flow in the [API guide](api-guide.md#oauth-sign-in), plus three browser-side checks: a random `state`, the provider name, and the popup's window identity. The `/auth/google` and `/auth/microsoft` callback pages scrub the token fragment from history before posting it to the opener. Opened directly, they discard it. Apple sign-in is backend-only.
+- **Headers** (`next.config.ts`):
+  - `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff` on every route.
+  - `Referrer-Policy: no-referrer` on routes whose URL can carry a token: `/auth/*`, `/verify-email`, `/verify-device` and `/reset-password`.
+  - `strict-origin-when-cross-origin` everywhere else.
+  - A full CSP is not configured yet.
 
 Because the cookie is `SameSite=Strict`, a top-level navigation from another site does not carry it. Examples are the Stripe Checkout or Billing Portal return to `/account` and links in emails. The proxy sends such a visit to `/login?next=…`. The login page's same-site refresh then succeeds and returns the user to `next` without asking for credentials. Do not relax `SameSite` to avoid this extra hop. CSRF protection has two layers: `SameSite=Strict` and the `@CsrfGuarded` header/origin check on every cookie-authenticated endpoint ([CSRF protection](api-guide.md#csrf-protection-for-cookie-endpoints)).
 

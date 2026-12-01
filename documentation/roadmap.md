@@ -41,6 +41,8 @@ For implemented capabilities, use the [domain guide](domain-guide.md).
 
 - Evaluate a dedicated recommendation compute service only when scale and model requirements justify a new deployable system.
 - Introduce generated OpenAPI documentation if external API consumers become a primary audience.
+- Add a full Content-Security-Policy for the frontend (today only `frame-ancestors 'none'`), accounting for reCAPTCHA, Stripe, and provider sign-in scripts.
+- Offer Sign in with Apple in the browser. The backend endpoint and nonce check exist. The web flow needs Apple's `form_post` response mode and an Apple developer configuration.
 - Add production deployment, backup, restore, observability, and release runbooks once the target platform is selected.
 
 ## Promoting an Idea

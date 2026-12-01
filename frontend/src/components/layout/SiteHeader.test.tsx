@@ -69,13 +69,17 @@ describe("SiteHeader", () => {
     ).toHaveAttribute("href", "/admin");
   });
 
-  it("signs out: revokes, clears credentials and goes to login", async () => {
+  it("signs out: revokes, clears credentials and cached data, and goes to login", async () => {
     const user = userEvent.setup();
-    const { store } = renderWithProviders(<SiteHeader />, { auth: signedIn() });
+    const { store, queryClient } = renderWithProviders(<SiteHeader />, {
+      auth: signedIn(),
+    });
+    queryClient.setQueryData(["orders"], ["private"]);
     await user.click(screen.getByRole("button", { name: "Account menu" }));
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
     expect(post).toHaveBeenCalledWith("/auth/logout");
     expect(store.getState().auth.accessToken).toBeNull();
+    expect(queryClient.getQueryData(["orders"])).toBeUndefined();
     expect(mockRouter.push).toHaveBeenCalledWith("/login");
   });
 

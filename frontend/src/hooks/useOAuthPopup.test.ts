@@ -4,12 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { oauthNonce } = vi.hoisted(() => ({ oauthNonce: vi.fn() }));
 vi.mock("../api/auth", () => ({ authApi: { oauthNonce } }));
 vi.mock("../configuration/Environment", () => ({
-  default: { google_client: "client-123" },
+  default: {
+    google_client: "google-client",
+    ms_client: "ms-client",
+    msal_authority: "https://login.microsoftonline.com/tenant-1/",
+  },
   getFrontendUrl: () => "http://localhost:3000",
 }));
 
-const { useGoogleSignIn, GOOGLE_OAUTH_MESSAGE } =
-  await import("./useGoogleSignIn");
+const { useOAuthPopup, OAUTH_CALLBACK_MESSAGE } =
+  await import("./useOAuthPopup");
+type Provider = "google" | "microsoft";
 
 interface FakePopup {
   location: { href: string };
@@ -34,10 +39,6 @@ afterEach(() => {
   openSpy.mockRestore();
 });
 
-function stateFrom(href: string): string {
-  return new URL(href).searchParams.get("state") ?? "";
-}
-
 function post(data: unknown, source: unknown = popup) {
   const event = new MessageEvent("message", {
     data,
@@ -48,18 +49,33 @@ function post(data: unknown, source: unknown = popup) {
   window.dispatchEvent(event);
 }
 
-async function startSignIn(onIdToken = vi.fn(), onError = vi.fn()) {
-  const { result } = renderHook(() => useGoogleSignIn(onIdToken, onError));
-  act(() => result.current.start());
-  await waitFor(() =>
-    expect(popup.location.href).toContain("accounts.google.com")
+async function startSignIn(provider: Provider = "google") {
+  const onIdToken = vi.fn();
+  const onError = vi.fn();
+  const { result } = renderHook(() =>
+    useOAuthPopup(provider, onIdToken, onError)
   );
-  return { onIdToken, onError, state: stateFrom(popup.location.href) };
+  act(() => result.current.start());
+  await waitFor(() => expect(popup.location.href).not.toBe("about:blank"));
+  const url = new URL(popup.location.href);
+  return {
+    onIdToken,
+    onError,
+    url,
+    state: url.searchParams.get("state") ?? "",
+  };
 }
 
-describe("useGoogleSignIn", () => {
-  it("opens the popup synchronously, then navigates with the server nonce and a state", async () => {
-    const { state } = await startSignIn();
+const message = (overrides: Record<string, unknown>) => ({
+  type: OAUTH_CALLBACK_MESSAGE,
+  provider: "google",
+  token: "id-token",
+  ...overrides,
+});
+
+describe("useOAuthPopup", () => {
+  it("opens the popup synchronously, then navigates to Google with the server nonce and a state", async () => {
+    const { url, state } = await startSignIn("google");
 
     expect(openSpy).toHaveBeenCalledWith(
       "about:blank",
@@ -67,7 +83,9 @@ describe("useGoogleSignIn", () => {
       expect.any(String)
     );
     expect(oauthNonce).toHaveBeenCalledWith("google");
-    const url = new URL(popup.location.href);
+    expect(url.origin + url.pathname).toBe(
+      "https://accounts.google.com/o/oauth2/v2/auth"
+    );
     expect(url.searchParams.get("nonce")).toBe("server-nonce");
     expect(url.searchParams.get("response_type")).toBe("id_token");
     expect(url.searchParams.get("redirect_uri")).toBe(
@@ -76,10 +94,24 @@ describe("useGoogleSignIn", () => {
     expect(state).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it("delivers the token from its own popup with the matching state", async () => {
+  it("builds the Microsoft authorize URL from the configured authority with a fragment response", async () => {
+    const { url } = await startSignIn("microsoft");
+
+    expect(oauthNonce).toHaveBeenCalledWith("microsoft");
+    expect(url.origin + url.pathname).toBe(
+      "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/authorize"
+    );
+    expect(url.searchParams.get("client_id")).toBe("ms-client");
+    expect(url.searchParams.get("response_mode")).toBe("fragment");
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      "http://localhost:3000/auth/microsoft"
+    );
+  });
+
+  it("delivers the token from its own popup with the matching provider and state", async () => {
     const { onIdToken, state } = await startSignIn();
 
-    post({ type: GOOGLE_OAUTH_MESSAGE, token: "id-token", state });
+    post(message({ state }));
 
     expect(onIdToken).toHaveBeenCalledWith("id-token");
     expect(popup.close).toHaveBeenCalled();
@@ -87,24 +119,35 @@ describe("useGoogleSignIn", () => {
 
   it("ignores a message with the wrong state", async () => {
     const { onIdToken } = await startSignIn();
+    post(message({ state: "forged" }));
+    expect(onIdToken).not.toHaveBeenCalled();
+  });
 
-    post({ type: GOOGLE_OAUTH_MESSAGE, token: "injected", state: "forged" });
-
+  it("ignores a message for another provider", async () => {
+    const { onIdToken, state } = await startSignIn("google");
+    post(message({ state, provider: "microsoft" }));
     expect(onIdToken).not.toHaveBeenCalled();
   });
 
   it("ignores a message from another window", async () => {
     const { onIdToken, state } = await startSignIn();
+    post(message({ state }), window);
+    expect(onIdToken).not.toHaveBeenCalled();
+  });
 
-    post({ type: GOOGLE_OAUTH_MESSAGE, token: "injected", state }, window);
-
+  it("ignores malformed messages", async () => {
+    const { onIdToken, state } = await startSignIn();
+    post({ type: OAUTH_CALLBACK_MESSAGE, provider: "google", state });
+    post("id-token");
     expect(onIdToken).not.toHaveBeenCalled();
   });
 
   it("reports a blocked popup", () => {
     openSpy.mockImplementation(() => null);
     const onError = vi.fn();
-    const { result } = renderHook(() => useGoogleSignIn(vi.fn(), onError));
+    const { result } = renderHook(() =>
+      useOAuthPopup("google", vi.fn(), onError)
+    );
 
     act(() => result.current.start());
 
@@ -115,7 +158,9 @@ describe("useGoogleSignIn", () => {
   it("closes the popup and reports when the nonce request fails", async () => {
     oauthNonce.mockRejectedValue(new Error("network"));
     const onError = vi.fn();
-    const { result } = renderHook(() => useGoogleSignIn(vi.fn(), onError));
+    const { result } = renderHook(() =>
+      useOAuthPopup("microsoft", vi.fn(), onError)
+    );
 
     act(() => result.current.start());
 

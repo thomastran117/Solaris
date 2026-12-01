@@ -50,21 +50,41 @@ api.interceptors.response.use(
       | undefined;
     if (!originalRequest) return Promise.reject(error);
 
+    // Only 401 means "the access token is missing, expired or revoked". A 403 is a
+    // real permission decision; refreshing would burn a single-use refresh token and
+    // fail the same way. /auth/* calls report their own outcome (bad password,
+    // unverified account, …) and must keep their original error.
     const status = error.response?.status;
-    if ((status === 401 || status === 403) && !originalRequest._retry) {
+    if (
+      status === 401 &&
+      !originalRequest._retry &&
+      !isAuthEndpoint(originalRequest.url)
+    ) {
       originalRequest._retry = true;
 
       // All concurrent 401s share one refresh (refresh tokens are single-use).
-      return refreshSession().then((newToken) => {
-        if (originalRequest.headers) {
-          originalRequest.headers["Authorization"] = "Bearer " + newToken;
-        }
-        return api(originalRequest);
-      });
+      return refreshSession().then(
+        (newToken) => {
+          if (originalRequest.headers) {
+            originalRequest.headers["Authorization"] = "Bearer " + newToken;
+          }
+          return api(originalRequest);
+        },
+        // The session is gone (refreshSession ended it); report the original 401.
+        () => Promise.reject(error)
+      );
     }
 
     return Promise.reject(error);
   }
 );
+
+function isAuthEndpoint(url: string | undefined): boolean {
+  if (!url) return false;
+  const path = url.startsWith(Environment.backend_url)
+    ? url.slice(Environment.backend_url.length)
+    : url;
+  return path.startsWith("/auth/");
+}
 
 export default api;
