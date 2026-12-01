@@ -54,4 +54,22 @@ public interface CollectionRepository extends JpaRepository<Collection, java.uti
      * drafts/archives.
      */
     List<Collection> findAllByTypeAndStatus(CollectionType type, CollectionStatus status);
+
+    /**
+     * Indexable collection URLs of a marketplace for the sitemap: ACTIVE collections of companies
+     * with at least one marketplace-listed product there (the same rule the public
+     * /collections/{slug} lookup uses).
+     */
+    @Query(value = "SELECT new backend.dtos.responses.seo.CollectionSitemapEntry(c.slug, c.updatedAt) "
+            + "FROM Collection c "
+            + "WHERE c.status = backend.models.enums.CollectionStatus.ACTIVE "
+            + "AND c.company.id IN (SELECT p.company.id FROM Product p "
+            + "    WHERE p.marketplaceId = :marketplaceId AND p.marketplaceListed = true) "
+            + "ORDER BY c.slug, c.id",
+           countQuery = "SELECT COUNT(c) FROM Collection c "
+            + "WHERE c.status = backend.models.enums.CollectionStatus.ACTIVE "
+            + "AND c.company.id IN (SELECT p.company.id FROM Product p "
+            + "    WHERE p.marketplaceId = :marketplaceId AND p.marketplaceListed = true)")
+    Page<backend.dtos.responses.seo.CollectionSitemapEntry> findSitemapEntries(
+            @Param("marketplaceId") java.util.UUID marketplaceId, Pageable pageable);
 }

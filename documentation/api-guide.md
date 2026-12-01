@@ -240,6 +240,17 @@ Both catalog searches also accept:
 
 Marketplace product responses include `listed` (`false` for products hidden from browse but buyable by direct link), `backorderEnabled`, `preorderEnabled` and `preorderExpectedDate`. Each variant carries its own `price`, `compareAtPrice`, `stock`, `purchasable`, `backorderEnabled` and pre-order fields. `preorderEnabled` (product and variant) is `true` only while the company also has pre-orders switched on, because order creation ignores item pre-order flags otherwise.
 
+### Sitemap Feeds
+
+Public, anonymous feeds the storefront turns into `/sitemap.xml`. They return only URLs a visitor can already open, using the same visibility rules as the detail endpoints:
+
+| Endpoint | Entries |
+| -------- | ------- |
+| `GET /marketplaces/{marketplaceId}/sitemap/products?page=&size=` | `{id, lastModified}` for `ACTIVE`, marketplace-listed, `listed` products of that marketplace whose vendor is `APPROVED` (or first-party). Drafts, scheduled, discontinued, archived and hidden products are excluded. |
+| `GET /marketplaces/{marketplaceId}/sitemap/collections?page=&size=` | `{slug, lastModified}` for `ACTIVE` collections of companies with a listed product on that marketplace. |
+
+Both return `{entries, page, size, totalPages, totalElements}` in `data` (not the `meta` pagination of list endpoints) and accept `size` up to 1000 (default 1000). An unknown marketplace returns `404`.
+
 `POST /pricing/quote` returns an `availability` entry per request line: `{index, available, availableQuantity, reason}` with `reason` one of `NOT_PURCHASABLE`, `VARIANT_REQUIRED`, `OUT_OF_STOCK` or `INSUFFICIENT_STOCK`. Stock is checked against the combined quantity of identical product and variant lines, as order creation merges them. A sold-out line counts as available when backorder is enabled, or when pre-order is enabled on the item and the company has pre-orders switched on. It is advisory; order creation re-checks stock atomically. Like order creation, the quote accepts `ACTIVE` products that are hidden (`listed=false`). When Elasticsearch is unavailable, a company catalog request without filters falls back to a PostgreSQL listing ordered by the chosen field, or by `createdAt` for `relevance`. Filtered company requests and all marketplace requests return `503`.
 
 The company product listing, `GET /companies/{companyId}/products`, defaults to `sort=createdAt`. It reads PostgreSQL directly unless a free-text `q` is supplied, so products are visible immediately after they are written.

@@ -89,6 +89,26 @@ public class KafkaConsumerConfig {
         return factory;
     }
 
+    /**
+     * Storefront cache revalidation: batch listener, a few retries, then the batch is dropped
+     * with a log line (no DLQ) — the storefront's ISR window converges on its own.
+     */
+    @Bean
+    public ConcurrentKafkaListenerContainerFactory<String, Object> storefrontRevalidationKafkaListenerContainerFactory(
+            ConsumerFactory<String, Object> consumerFactory) {
+        DefaultErrorHandler errorHandler = new DefaultErrorHandler(
+                (record, ex) -> org.slf4j.LoggerFactory.getLogger(KafkaConsumerConfig.class).warn(
+                        "[STOREFRONT] Giving up revalidating after retries (ISR will refresh): topic={} offset={} {}",
+                        record.topic(), record.offset(), ex.getMessage()),
+                new FixedBackOff(RETRY_INTERVAL_MS, MAX_ATTEMPTS - 1L));
+        ConcurrentKafkaListenerContainerFactory<String, Object> factory =
+                new ConcurrentKafkaListenerContainerFactory<>();
+        factory.setConsumerFactory(consumerFactory);
+        factory.setCommonErrorHandler(errorHandler);
+        factory.setBatchListener(true);
+        return factory;
+    }
+
     @Bean
     public ConcurrentKafkaListenerContainerFactory<String, Object> announcementKafkaListenerContainerFactory(
             ConsumerFactory<String, Object> consumerFactory,

@@ -71,6 +71,7 @@ These values are read by the Next.js server and are never sent to the browser. I
 | ------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `API_INTERNAL_URL`       | `http://localhost:8090` | Backend origin the `/api/*` rewrite forwards to. Compose uses `http://backend:8090`. Rewrites are resolved when `next build` runs, so this is a Docker build argument as well as a runtime variable. |
 | `DEFAULT_MARKETPLACE_ID` | unset                   | UUID of the marketplace whose catalog the storefront shows. Without it, catalog pages show a "no marketplace" state. Pages prerendered at build time read it during the build, so set it at build time too. |
+| `REVALIDATE_SECRET`      | unset                   | Runtime secret for `POST /revalidate`, the route the backend calls with cache tags after catalog changes. Must equal the backend's `STOREFRONT_REVALIDATE_SECRET` (Compose passes the same `.env` value to both). Unset rejects every call; pages still refresh every 60 s. |
 | `STRIPE_PUBLISHABLE_KEY` | unset                   | Stripe **publishable** key for Payment Element at `/checkout` and on unpaid orders. Read per request and passed to the page, so it is a runtime variable only (no rebuild). Without it, checkout still reserves the order and shows "Payments aren't configured". `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` is accepted as a fallback. |
 
 `NEXT_PUBLIC_DEFAULT_MARKETPLACE_ID` is accepted as a fallback for `DEFAULT_MARKETPLACE_ID`. The value is generated randomly when the development seed data is loaded, so look it up after the backend has seeded the database:
@@ -155,6 +156,7 @@ Keep `SPRING_JPA_HIBERNATE_DDL_AUTO=validate`. Flyway is the only schema owner.
 | `SEARCH_OUTBOX_RELAY_INTERVAL_MS`, `SEARCH_OUTBOX_BATCH_SIZE`                      | Relay polling interval (default 1000) and rows claimed per batch (default 200) |
 | `SEARCH_OUTBOX_SEND_TIMEOUT_MS`                                                    | Broker acknowledgement wait per batch (default 10000) |
 | `SEARCH_OUTBOX_RETENTION_DAYS`, `SEARCH_OUTBOX_CLEANUP_CRON`                       | How long published rows are kept (default 7 days) and when they are purged |
+| `STOREFRONT_REVALIDATE_URL`, `STOREFRONT_REVALIDATE_SECRET`                        | Where the backend POSTs storefront cache tags after catalog changes (Compose: `http://frontend:3000/revalidate`) and the shared secret it sends. Blank disables on-demand revalidation; pages still refresh every 60 s |
 
 Kafka serializers, consumers, and topic names are defined in `application.properties`. Change topic configuration together with every producer, consumer, and operational deployment that relies on it.
 

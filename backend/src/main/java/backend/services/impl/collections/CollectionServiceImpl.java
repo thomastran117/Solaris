@@ -24,6 +24,7 @@ import backend.dtos.responses.collection.CollectionResponse;
 import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.product.ActivePromotionSummary;
 import backend.events.ProductIndexEvent;
+import backend.events.StorefrontRevalidationEvent;
 import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.ConflictException;
 import backend.exceptions.http.ForbiddenException;
@@ -601,6 +602,12 @@ public class CollectionServiceImpl implements CollectionService {
         } catch (Exception e) {
             // Redis convention: never let a cache failure propagate to the write path.
             log.warn("[COLLECTION] Cache eviction failed for collectionId={}: {}", collectionId, e.getMessage());
+        }
+        // Runs after commit (see evictAfterCommit): refresh the storefront's server-rendered
+        // collection page and the home page's featured-collections row.
+        if (slug != null) {
+            eventPublisher.publishEvent(new StorefrontRevalidationEvent(
+                    java.util.Set.of("collection:" + slug, "collections:featured")));
         }
     }
 
