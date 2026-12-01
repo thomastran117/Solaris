@@ -56,6 +56,8 @@ class AuthControllerTest {
     private CaptchaService captchaService;
     private backend.services.intf.auth.TokenService tokenService;
     private backend.services.intf.auth.OAuthNonceService nonceService;
+    private backend.services.intf.auth.AccountRecoveryService recoveryService;
+    private backend.services.intf.auth.UserService userService;
     private MockMvc mockMvc;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -84,6 +86,8 @@ class AuthControllerTest {
         captchaService = mock(CaptchaService.class);
         tokenService   = mock(backend.services.intf.auth.TokenService.class);
         nonceService   = mock(backend.services.intf.auth.OAuthNonceService.class);
+        recoveryService = mock(backend.services.intf.auth.AccountRecoveryService.class);
+        userService    = mock(backend.services.intf.auth.UserService.class);
         EnvironmentSetting.Security.Jwt jwtCfg = mock(EnvironmentSetting.Security.Jwt.class);
         when(security.getJwt()).thenReturn(jwtCfg);
         when(jwtCfg.getRefreshTokenTtlSeconds()).thenReturn(REFRESH_TTL);
@@ -97,7 +101,8 @@ class AuthControllerTest {
         when(captchaService.verify(anyString(), anyString())).thenReturn(true);
 
         AuthController controller = new AuthController(authService, deviceService,
-                logger, env, rateLimitService, audit, captchaService, tokenService, nonceService);
+                logger, env, rateLimitService, audit, captchaService, tokenService, nonceService,
+                recoveryService, userService);
 
         // GlobalExceptionHandler converts AppHttpExceptions to proper HTTP status codes
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
@@ -462,6 +467,176 @@ class AuthControllerTest {
 
         mockMvc.perform(delete("/auth/devices/" + deviceId))
                 .andExpect(status().isNotFound());
+    }
+
+    // ─── verification tokens in the body ─────────────────────────────────────
+
+    @Test
+    void verifyEmail_acceptsTheTokenInTheBody() throws Exception {
+        mockMvc.perform(post("/auth/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"body-token\"}"))
+                .andExpect(status().isOk());
+        verify(authService).verifyEmail("body-token");
+    }
+
+    @Test
+    void verifyEmail_stillAcceptsTheLegacyQueryParameter() throws Exception {
+        mockMvc.perform(post("/auth/verify").param("token", "query-token"))
+                .andExpect(status().isOk());
+        verify(authService).verifyEmail("query-token");
+    }
+
+    @Test
+    void verifyEmail_tokenErrorsKeepTheirCodes() throws Exception {
+        doThrow(new backend.exceptions.http.TokenExpiredException()).when(authService).verifyEmail("old");
+        mockMvc.perform(post("/auth/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"token\":\"old\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("TOKEN_EXPIRED"))
+                .andExpect(jsonPath("$.message").value("This link has expired."));
+    }
+
+    // ─── recovery ────────────────────────────────────────────────────────────
+
+    private String emailBody(String email) throws Exception {
+        return objectMapper.writeValueAsString(Map.of("email", email, "captcha", TEST_CAPTCHA));
+    }
+
+    @Test
+    void forgotPassword_isAlways202_andRateLimitedPerIpAndEmail() throws Exception {
+        mockMvc.perform(post("/auth/password/forgot")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emailBody("Someone@Example.test")))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        verify(recoveryService).requestPasswordReset("Someone@Example.test");
+        verify(rateLimitService).enforce(eq("auth:password-forgot:ip"), anyString(), anyInt(), anyInt());
+        verify(rateLimitService).enforce(eq("auth:password-forgot:email"), eq("someone@example.test"), anyInt(), anyInt());
+    }
+
+    @Test
+    void forgotPassword_captchaFailure_sendsNothing() throws Exception {
+        when(captchaService.verify(anyString(), anyString())).thenReturn(false);
+        mockMvc.perform(post("/auth/password/forgot")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emailBody("a@example.test")))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(recoveryService);
+    }
+
+    @Test
+    void resendVerification_isAlways202() throws Exception {
+        mockMvc.perform(post("/auth/verify/resend")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(emailBody("pending@example.test")))
+                .andExpect(status().isAccepted());
+        verify(recoveryService).resendVerification("pending@example.test");
+    }
+
+    @Test
+    void resetPassword_delegates_andValidatesStrength() throws Exception {
+        mockMvc.perform(post("/auth/password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("token", "t", "password", TEST_PASSWORD))))
+                .andExpect(status().isOk());
+        verify(recoveryService).resetPassword("t", TEST_PASSWORD);
+
+        mockMvc.perform(post("/auth/password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("token", "t", "password", "weak"))))
+                .andExpect(status().isBadRequest());
+    }
+
+    // ─── password change and sessions ────────────────────────────────────────
+
+    @Test
+    void changePassword_keepsTheCallersSession() throws Exception {
+        authenticateAs(USER_ID);
+        when(tokenService.sessionIdOf("access-tok")).thenReturn("sid-current");
+
+        mockMvc.perform(post("/auth/password/change")
+                        .header("Authorization", "Bearer access-tok")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "Old-pass1!", "newPassword", TEST_PASSWORD))))
+                .andExpect(status().isOk());
+
+        verify(userService).changePassword(USER_ID, "Old-pass1!", TEST_PASSWORD, "sid-current");
+    }
+
+    @Test
+    void changePassword_wrongCurrentPassword_has403WithCode() throws Exception {
+        authenticateAs(USER_ID);
+        when(userService.changePassword(any(), any(), any(), any()))
+                .thenThrow(new backend.exceptions.http.CurrentPasswordIncorrectException());
+
+        mockMvc.perform(post("/auth/password/change")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentPassword", "nope", "newPassword", TEST_PASSWORD))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("CURRENT_PASSWORD_INCORRECT"));
+    }
+
+    @Test
+    void listSessions_describesEachSession_andFlagsTheCurrentOne() throws Exception {
+        authenticateAs(USER_ID);
+        when(tokenService.sessionIdOf("access-tok")).thenReturn("sid-1");
+        Instant now = Instant.parse("2026-11-29T12:00:00Z");
+        String chromeOnWindows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                + "(KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+        when(tokenService.listSessions(USER_ID)).thenReturn(List.of(
+                new backend.services.intf.auth.TokenService.SessionInfo("sid-1", chromeOnWindows, "1.2.3.4", "fp", now, now),
+                new backend.services.intf.auth.TokenService.SessionInfo("sid-2", null, null, null, now, now)));
+
+        mockMvc.perform(get("/auth/sessions").header("Authorization", "Bearer access-tok"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value("sid-1"))
+                .andExpect(jsonPath("$[0].current").value(true))
+                .andExpect(jsonPath("$[0].browser").value(org.hamcrest.Matchers.containsString("Chrome")))
+                .andExpect(jsonPath("$[0].ipAddress").value("1.2.3.4"))
+                .andExpect(jsonPath("$[1].current").value(false));
+    }
+
+    @Test
+    void revokeSession_ofAnotherUser_is404() throws Exception {
+        authenticateAs(USER_ID);
+        when(tokenService.revokeSessionOwnedBy(USER_ID, "theirs")).thenReturn(false);
+
+        mockMvc.perform(delete("/auth/sessions/theirs"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void revokeSession_own_is204() throws Exception {
+        authenticateAs(USER_ID);
+        when(tokenService.revokeSessionOwnedBy(USER_ID, "mine")).thenReturn(true);
+
+        mockMvc.perform(delete("/auth/sessions/mine"))
+                .andExpect(status().isNoContent());
+        verify(audit).log(AuthAuditLogger.Event.SESSION_REVOKED, USER_ID.toString(), null);
+    }
+
+    @Test
+    void revokeOtherSessions_keepsTheCurrentOne() throws Exception {
+        authenticateAs(USER_ID);
+        when(tokenService.sessionIdOf("access-tok")).thenReturn("sid-current");
+
+        mockMvc.perform(post("/auth/sessions/revoke-others").header("Authorization", "Bearer access-tok"))
+                .andExpect(status().isOk());
+        verify(tokenService).revokeAllSessions(USER_ID, "sid-current");
+    }
+
+    @Test
+    void revokeOtherSessions_withoutASessionToken_refusesRatherThanSigningOutTheCaller() throws Exception {
+        authenticateAs(USER_ID);
+
+        mockMvc.perform(post("/auth/sessions/revoke-others"))
+                .andExpect(status().isBadRequest());
+        verify(tokenService, never()).revokeAllSessions(any(), any());
     }
 
     // ─── cookie lifetime ─────────────────────────────────────────────────────

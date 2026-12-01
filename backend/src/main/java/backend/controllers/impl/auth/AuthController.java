@@ -12,10 +12,18 @@ import backend.services.intf.AuthAuditLogger;
 import backend.services.intf.CaptchaService;
 import backend.services.intf.RateLimitService;
 import backend.services.intf.auth.AuthService;
+import backend.services.intf.auth.AccountRecoveryService;
 import backend.services.intf.auth.DeviceService;
+import backend.services.intf.auth.UserService;
+import backend.configurations.application.ClientRequestFilter;
 import backend.services.intf.auth.OAuthNonceService;
 import backend.utilities.intf.Logger;
+import backend.dtos.requests.auth.ChangePasswordRequest;
+import backend.dtos.requests.auth.ForgotPasswordRequest;
 import backend.dtos.requests.auth.OAuthLoginRequest;
+import backend.dtos.requests.auth.ResetPasswordRequest;
+import backend.dtos.requests.auth.TokenRequest;
+import backend.dtos.responses.auth.SessionResponse;
 import backend.dtos.requests.auth.OAuthNonceRequest;
 import backend.dtos.requests.auth.SignupRequest;
 import backend.dtos.responses.auth.OAuthNonceResponse;
@@ -28,6 +36,7 @@ import backend.dtos.requests.auth.LoginRequest;
 import backend.exceptions.http.AppHttpException;
 import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.InternalServerErrorException;
+import backend.exceptions.http.ResourceNotFoundException;
 import backend.exceptions.http.ServiceUnavaliableException;
 import backend.exceptions.http.UnauthorizedException;
 import backend.annotations.csrf.CsrfGuarded;
@@ -68,13 +77,17 @@ public class AuthController {
     private final CaptchaService captchaService;
     private final backend.services.intf.auth.TokenService tokenService;
     private final OAuthNonceService nonceService;
+    private final AccountRecoveryService accountRecoveryService;
+    private final UserService userService;
 
     public AuthController(AuthService authService,
                           DeviceService deviceService, Logger logger,
                           EnvironmentSetting env, RateLimitService rateLimitService,
                           AuthAuditLogger audit, CaptchaService captchaService,
                           backend.services.intf.auth.TokenService tokenService,
-                          OAuthNonceService nonceService) {
+                          OAuthNonceService nonceService,
+                          AccountRecoveryService accountRecoveryService,
+                          UserService userService) {
         this.authService = authService;
         this.deviceService = deviceService;
         this.logger = logger;
@@ -84,6 +97,8 @@ public class AuthController {
         this.captchaService = captchaService;
         this.tokenService = tokenService;
         this.nonceService = nonceService;
+        this.accountRecoveryService = accountRecoveryService;
+        this.userService = userService;
     }
 
     private String clientIp() {
@@ -172,12 +187,17 @@ public class AuthController {
         }
     }
 
+    /**
+     * Redeems an email-verification link. The token goes in the JSON body; {@code ?token=}
+     * is still accepted for links sent before the body form existed.
+     */
     @PostMapping("/verify")
-    public ResponseEntity<?> verifyEmail(@RequestParam(name = "token") String token) {
+    public ResponseEntity<?> verifyEmail(@RequestParam(name = "token", required = false) String token,
+                                         @Valid @RequestBody(required = false) TokenRequest body) {
         EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
         rateLimitService.enforce("auth:verify:ip", clientIp(), rl.getVerifyPerIpLimit(), rl.getWindowSeconds());
         try {
-            authService.verifyEmail(token);
+            authService.verifyEmail(body != null ? body.token() : token);
             return ResponseEntity.ok(new MessageResponse("Email verified successfully."));
         } catch (AppHttpException e) {
             throw e;
@@ -186,13 +206,15 @@ public class AuthController {
         }
     }
 
+    /** Redeems a device-verification link and signs the device in. Token in the body or {@code ?token=}. */
     @PostMapping("/verify-device")
-    public ResponseEntity<?> verifyDevice(@RequestParam(name = "token") String token,
+    public ResponseEntity<?> verifyDevice(@RequestParam(name = "token", required = false) String token,
+                                          @Valid @RequestBody(required = false) TokenRequest body,
                                           HttpServletResponse response) {
         EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
         rateLimitService.enforce("auth:verify-device:ip", clientIp(), rl.getVerifyDevicePerIpLimit(), rl.getWindowSeconds());
         try {
-            AuthService.LoginResult result = authService.verifyDevice(token);
+            AuthService.LoginResult result = authService.verifyDevice(body != null ? body.token() : token);
             return buildLoginResponse(result, response);
         } catch (AppHttpException e) {
             throw e;
@@ -350,6 +372,102 @@ public class AuthController {
         }
     }
 
+    // ─── Account recovery ────────────────────────────────────────────────────
+
+    /** Resends the verification email. Always 202, so it reveals nothing about the email. */
+    @PostMapping("/verify/resend")
+    public ResponseEntity<MessageResponse> resendVerification(@Valid @RequestBody ForgotPasswordRequest request) {
+        enforceRecoveryLimits("auth:verify-resend", request.getEmail());
+        verifyCaptchaOrThrow(request.getCaptcha());
+        accountRecoveryService.resendVerification(request.getEmail());
+        return ResponseEntity.accepted().body(new MessageResponse(
+                "If that account is waiting for verification, we've sent a new link."));
+    }
+
+    /** Emails a password reset link. Always 202, so it reveals nothing about the email. */
+    @PostMapping("/password/forgot")
+    public ResponseEntity<MessageResponse> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+        enforceRecoveryLimits("auth:password-forgot", request.getEmail());
+        verifyCaptchaOrThrow(request.getCaptcha());
+        accountRecoveryService.requestPasswordReset(request.getEmail());
+        return ResponseEntity.accepted().body(new MessageResponse(
+                "If an account uses that email, we've sent a link to reset the password."));
+    }
+
+    /** Sets a new password from a reset link and signs out every session. */
+    @PostMapping("/password/reset")
+    public ResponseEntity<MessageResponse> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
+        rateLimitService.enforce("auth:password-reset:ip", clientIp(), rl.getPasswordChangePerLimit(), rl.getWindowSeconds());
+        accountRecoveryService.resetPassword(request.getToken(), request.getPassword());
+        return ResponseEntity.ok(new MessageResponse("Password updated. Sign in with your new password."));
+    }
+
+    /** Changes the password of the signed-in user; other sessions are signed out. */
+    @RequireAuth
+    @PostMapping("/password/change")
+    public ResponseEntity<MessageResponse> changePassword(@Valid @RequestBody ChangePasswordRequest request,
+                                                          HttpServletRequest httpRequest) {
+        UUID userId = resolveUserId();
+        EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
+        rateLimitService.enforce("auth:password-change:user", userId.toString(), rl.getPasswordChangePerLimit(), rl.getWindowSeconds());
+        userService.changePassword(userId, request.currentPassword(), request.newPassword(), currentSessionId(httpRequest));
+        return ResponseEntity.ok(new MessageResponse("Password changed. Other devices have been signed out."));
+    }
+
+    // ─── Sessions ────────────────────────────────────────────────────────────
+
+    /** The caller's signed-in sessions, most recently used first; the current one is flagged. */
+    @RequireAuth
+    @GetMapping("/sessions")
+    public ResponseEntity<List<SessionResponse>> listSessions(HttpServletRequest httpRequest) {
+        UUID userId = resolveUserId();
+        String current = currentSessionId(httpRequest);
+        List<SessionResponse> sessions = tokenService.listSessions(userId).stream()
+                .map(s -> {
+                    String ua = s.userAgent() == null ? "" : s.userAgent();
+                    return new SessionResponse(
+                            s.sid(),
+                            ClientRequestFilter.resolveBrowser(ua),
+                            ClientRequestFilter.resolveOs(ua),
+                            ClientRequestFilter.resolveDeviceType(ua).name(),
+                            s.ip(),
+                            s.createdAt(),
+                            s.lastUsedAt(),
+                            s.sid().equals(current));
+                })
+                .collect(Collectors.toList());
+        return ResponseEntity.ok(sessions);
+    }
+
+    /** Signs out one of the caller's sessions. Another user's or an unknown id is 404. */
+    @RequireAuth
+    @DeleteMapping("/sessions/{sessionId}")
+    public ResponseEntity<Void> revokeSession(@PathVariable String sessionId) {
+        UUID userId = resolveUserId();
+        if (!tokenService.revokeSessionOwnedBy(userId, sessionId)) {
+            throw new ResourceNotFoundException("Session not found.");
+        }
+        audit.log(AuthAuditLogger.Event.SESSION_REVOKED, userId.toString(), null);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Signs out every session of the caller except the one making this request. */
+    @RequireAuth
+    @PostMapping("/sessions/revoke-others")
+    public ResponseEntity<MessageResponse> revokeOtherSessions(HttpServletRequest httpRequest) {
+        UUID userId = resolveUserId();
+        String current = currentSessionId(httpRequest);
+        if (current == null) {
+            // A token without a session id cannot be told apart from the others; refuse
+            // rather than sign the caller out too.
+            throw new BadRequestException("Sign in again to manage your sessions.");
+        }
+        tokenService.revokeAllSessions(userId, current);
+        audit.log(AuthAuditLogger.Event.SESSIONS_REVOKED, userId.toString(), "except current");
+        return ResponseEntity.ok(new MessageResponse("Signed out of all other sessions."));
+    }
+
     @RequireAuth
     @GetMapping("/hello")
     public String Hello() {
@@ -357,6 +475,19 @@ public class AuthController {
     }
 
     // ---- private helpers ----
+
+    private void enforceRecoveryLimits(String scope, String email) {
+        EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
+        rateLimitService.enforce(scope + ":ip", clientIp(), rl.getAccountRecoveryPerIpLimit(), rl.getWindowSeconds());
+        rateLimitService.enforce(scope + ":email", emailKey(email), rl.getAccountRecoveryPerEmailLimit(), rl.getWindowSeconds());
+    }
+
+    /** The {@code sid} of the access token on this request, or null. */
+    private String currentSessionId(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (header == null || !header.startsWith("Bearer ")) return null;
+        return tokenService.sessionIdOf(header.substring(7));
+    }
 
     private void verifyCaptchaOrThrow(String token) {
         if (!captchaService.verify(token, clientIp())) {

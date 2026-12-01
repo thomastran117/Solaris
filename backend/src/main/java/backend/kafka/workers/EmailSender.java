@@ -42,6 +42,8 @@ public class EmailSender {
                 sendVerificationEmail(e.toEmail(), e.token());
             case EmailEvent.CheckoutVerificationEmail e ->
                 sendCheckoutVerificationEmail(e.toEmail(), e.token());
+            case EmailEvent.PasswordResetEmail e ->
+                sendPasswordResetEmail(e.toEmail(), e.token(), e.expiresInMinutes());
             case EmailEvent.DeviceVerificationEmail e ->
                 sendDeviceVerificationEmail(e.toEmail(), e.token(), e.browser(), e.os(), e.ip());
             case EmailEvent.OrderReceiptEmail e ->
@@ -213,6 +215,13 @@ public class EmailSender {
                 + "/checkout?stepUpToken=" + token; // UUID: URL-safe
         String htmlBody = buildCheckoutVerificationHtml(verifyUrl);
         sendMimeMessage(toEmail, "Confirm your ShopWave order", htmlBody);
+    }
+
+    private void sendPasswordResetEmail(String toEmail, String token, long expiresInMinutes) {
+        // Fragment, not query: the token never reaches the frontend server or its logs.
+        String resetUrl = env.getEmail().getVerificationBaseUrl() + "/reset-password#token=" + token;
+        sendMimeMessage(toEmail, "Reset your ShopWave password",
+                buildPasswordResetHtml(resetUrl, expiresInMinutes));
     }
 
     private void sendDeviceVerificationEmail(String toEmail, String token,
@@ -534,6 +543,26 @@ public class EmailSender {
                 expiryNote("If you didn't try to place an order, you can ignore this email and consider changing your password.")
             );
         return wrapInShell("Order Confirmation", body);
+    }
+
+    private String buildPasswordResetHtml(String resetUrl, long expiresInMinutes) {
+        String body = """
+            <h1 style="margin:0 0 8px 0;font-size:26px;font-weight:800;
+                        color:#0F172A;letter-spacing:-0.5px;">
+              Reset your password
+            </h1>
+            <p style="margin:0;font-size:15px;color:#475569;line-height:1.7;">
+              Someone asked to reset the password for this ShopWave account. Use the button
+              below to choose a new one. Every device signed in to the account will be signed out.
+            </p>
+            %s
+            %s
+            """.formatted(
+                primaryButton(resetUrl, "Choose a new password"),
+                expiryNote("This link works once and expires in " + expiresInMinutes
+                        + " minutes. If you didn't ask for it, ignore this email; your password stays the same.")
+            );
+        return wrapInShell("Password reset", body);
     }
 
     private String buildDeviceVerificationHtml(String email, String verifyUrl,

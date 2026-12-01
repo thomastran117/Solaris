@@ -74,6 +74,52 @@ The login request contract is:
 
 All three values are required. The captcha value must be obtained through the configured frontend/provider flow; do not use a placeholder outside mocked tests.
 
+### Account Recovery and Security
+
+| Endpoint | Auth | Behaviour |
+| --- | --- | --- |
+| `POST /auth/verify` | Public | Redeems an email-verification link. Body `{"token": "…"}` (preferred) or the legacy `?token=` query |
+| `POST /auth/verify-device` | Public | Redeems a device-verification link and signs the device in. Body or query token |
+| `POST /auth/verify/resend` | Public | `{"email", "captcha"}`. Emails a new verification link if the account is still pending. Always `202` |
+| `POST /auth/password/forgot` | Public | `{"email", "captcha"}`. Emails a reset link if the account is accessible. Always `202` |
+| `POST /auth/password/reset` | Public | `{"token", "password"}`. Sets the password and signs out **every** session |
+| `POST /auth/password/change` | Bearer | `{"currentPassword", "newPassword"}`. Signs out every *other* session |
+| `GET /auth/sessions` | Bearer | The caller's sessions (`id`, `browser`, `os`, `deviceType`, `ipAddress`, `createdAt`, `lastUsedAt`, `current`), most recent first |
+| `DELETE /auth/sessions/{id}` | Bearer | Signs out one of the caller's sessions. Another user's id returns `404` |
+| `POST /auth/sessions/revoke-others` | Bearer | Signs out every session except the caller's |
+| `DELETE /auth/devices/{id}` | Bearer | Forgets a trusted device and signs out its sessions |
+
+The resend and forgot endpoints:
+- are rate-limited per IP and per email;
+- require a captcha;
+- answer the same way whether or not an account exists.
+
+**One-time links.** Verification, device and reset links carry single-use tokens. The tokens are stored only as hashes, scoped to their purpose (a verification token cannot reset a password), and expire as follows:
+- `EMAIL_VERIFICATION_TTL_SECONDS` for verification links;
+- `DEVICE_VERIFICATION_TTL_SECONDS` for device links;
+- `PASSWORD_RESET_TTL_SECONDS` (30 minutes by default) for reset links.
+
+A failed redemption tells the user why:
+
+| Code | Meaning |
+| --- | --- |
+| `TOKEN_EXPIRED` | Issued, but its lifetime ran out. Offer to send a new link. |
+| `TOKEN_USED` | Already redeemed. |
+| `TOKEN_INVALID` | Never issued, mistyped, or meant for another purpose. |
+
+All three return `400`. Reset emails put the token in the URL fragment (`/reset-password#token=…`), so it never reaches a server log. A reset link is bound to the password it was issued against: once the password changes (by any reset link or a signed-in change), every other outstanding reset link returns `TOKEN_INVALID`.
+
+**Account status errors.** These are only returned after the password has been verified, so they reveal nothing to someone without it:
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `ACCOUNT_PENDING_VERIFICATION` | `403` | The email address is not verified yet |
+| `ACCOUNT_SUSPENDED` | `403` | The account is suspended |
+| `ACCOUNT_DELETED` | `403` | The account is deleted |
+| `CURRENT_PASSWORD_INCORRECT` | `403` | A password change supplied the wrong current password |
+| `PASSWORD_NOT_SET` | `400` | A password change on an account that only signs in with Google, Microsoft or Apple. Use the forgot-password flow to set a password |
+| `ACCOUNT_LOCKED` | `429` | Too many failed sign-ins for the email. Sent with a `Retry-After` header and `details.retryAfterSeconds` |
+
 ## Response Envelope
 
 JSON controller responses are wrapped consistently:

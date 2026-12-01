@@ -175,6 +175,81 @@ class UserServiceImplTest {
                 () -> service.activateUser(TestIds.uuid(99)));
     }
 
+    // ─── account status, password change and reset ───────────────────────────
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "PENDING_VERIFICATION, ACCOUNT_PENDING_VERIFICATION",
+            "SUSPENDED, ACCOUNT_SUSPENDED",
+            "DELETED, ACCOUNT_DELETED"})
+    void getAccessibleUser_inaccessibleStatus_hasAStableCode(UserStatus status, String code) {
+        User user = makeUser(TestIds.uuid(1), UserRole.USER, status);
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+
+        ForbiddenException ex = assertThrows(ForbiddenException.class,
+                () -> service.getAccessibleUserByID(TestIds.uuid(1)));
+        assertEquals(code, ex.errorCode());
+    }
+
+    @Test
+    void changePassword_keepsTheGivenSession_andAudits() {
+        User user = makeUser(TestIds.uuid(1), UserRole.USER, UserStatus.ACTIVE);
+        user.setPassword("hash");
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("old", "hash")).thenReturn(true);
+        when(passwordEncoder.encode("New-pass1!")).thenReturn("new-hash");
+
+        service.changePassword(TestIds.uuid(1), "old", "New-pass1!", "sid-keep");
+
+        assertEquals("new-hash", user.getPassword());
+        verify(tokenService).revokeAllSessions(TestIds.uuid(1), "sid-keep");
+        verify(auditLogger).log(AuthAuditLogger.Event.PASSWORD_CHANGED, TestIds.uuid(1).toString(), null);
+    }
+
+    @Test
+    void changePassword_providerOnlyAccount_isPasswordNotSet() {
+        User user = makeUser(TestIds.uuid(1), UserRole.USER, UserStatus.ACTIVE);
+        user.setPassword(null);
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+
+        assertThrows(backend.exceptions.http.PasswordNotSetException.class,
+                () -> service.changePassword(TestIds.uuid(1), "x", "New-pass1!", null));
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void changePassword_wrongCurrent_hasItsOwnCode() {
+        User user = makeUser(TestIds.uuid(1), UserRole.USER, UserStatus.ACTIVE);
+        user.setPassword("hash");
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+
+        ForbiddenException ex = assertThrows(ForbiddenException.class,
+                () -> service.changePassword(TestIds.uuid(1), "wrong", "New-pass1!", null));
+        assertEquals("CURRENT_PASSWORD_INCORRECT", ex.errorCode());
+    }
+
+    @Test
+    void resetPassword_setsThePassword_andRevokesEverySession() {
+        User user = makeUser(TestIds.uuid(1), UserRole.USER, UserStatus.ACTIVE);
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+        when(passwordEncoder.encode("New-pass1!")).thenReturn("new-hash");
+
+        service.resetPassword(TestIds.uuid(1), "New-pass1!");
+
+        assertEquals("new-hash", user.getPassword());
+        verify(tokenService).revokeAllRefreshTokensForUser(TestIds.uuid(1));
+        verify(auditLogger).log(AuthAuditLogger.Event.PASSWORD_RESET, TestIds.uuid(1).toString(), null);
+    }
+
+    @Test
+    void resetPassword_suspendedAccount_isRefused() {
+        User user = makeUser(TestIds.uuid(1), UserRole.USER, UserStatus.SUSPENDED);
+        when(userRepository.findById(TestIds.uuid(1))).thenReturn(Optional.of(user));
+
+        assertThrows(ForbiddenException.class, () -> service.resetPassword(TestIds.uuid(1), "New-pass1!"));
+        verify(userRepository, never()).save(any());
+    }
+
     // ─── setRole ─────────────────────────────────────────────────────────────
 
     @Test
@@ -289,7 +364,8 @@ class UserServiceImplTest {
 
         service.changePassword(TestIds.uuid(1), "old", "new");
 
-        verify(tokenService).revokeAllRefreshTokensForUser(TestIds.uuid(1));
+        // Without a session to keep, every session is revoked.
+        verify(tokenService).revokeAllSessions(TestIds.uuid(1), null);
     }
 
     @Test

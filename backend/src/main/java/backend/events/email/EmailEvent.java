@@ -35,6 +35,7 @@ import java.util.List;
     @JsonSubTypes.Type(value = EmailEvent.MfaOtpEmail.class,                  name = "MFA_OTP"),
     @JsonSubTypes.Type(value = EmailEvent.DisputeAlertEmail.class,            name = "DISPUTE_ALERT"),
     @JsonSubTypes.Type(value = EmailEvent.CheckoutVerificationEmail.class,    name = "CHECKOUT_VERIFICATION"),
+    @JsonSubTypes.Type(value = EmailEvent.PasswordResetEmail.class,           name = "PASSWORD_RESET"),
 })
 public sealed interface EmailEvent
         permits EmailEvent.VerificationEmail,
@@ -60,7 +61,8 @@ public sealed interface EmailEvent
                 EmailEvent.InvoiceIssuedEmail,
                 EmailEvent.MfaOtpEmail,
                 EmailEvent.DisputeAlertEmail,
-                EmailEvent.CheckoutVerificationEmail {
+                EmailEvent.CheckoutVerificationEmail,
+                EmailEvent.PasswordResetEmail {
 
     record VerificationEmail(
         String toEmail,
@@ -75,6 +77,16 @@ public sealed interface EmailEvent
     record CheckoutVerificationEmail(
         String toEmail,
         String token
+    ) implements EmailEvent {}
+
+    /**
+     * Password reset link. The token travels in the URL fragment (/reset-password#token=…)
+     * so it never reaches a server log or a Referer header.
+     */
+    record PasswordResetEmail(
+        String toEmail,
+        String token,
+        long expiresInMinutes
     ) implements EmailEvent {}
 
     record DeviceVerificationEmail(

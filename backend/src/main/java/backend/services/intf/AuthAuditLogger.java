@@ -28,7 +28,12 @@ public interface AuthAuditLogger {
         /** An OAuth ID token carried a missing, expired, reused or cross-provider nonce. */
         OAUTH_NONCE_REJECTED,
         /** Every session of a user was revoked (role change, suspension, security reset). */
-        SESSIONS_REVOKED
+        SESSIONS_REVOKED,
+        PASSWORD_CHANGED,
+        PASSWORD_RESET_REQUESTED,
+        PASSWORD_RESET,
+        VERIFICATION_RESENT,
+        SESSION_REVOKED
     }
 
     /**

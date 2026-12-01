@@ -6,7 +6,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import backend.exceptions.http.ConflictException;
+import backend.exceptions.http.AccountDeletedException;
+import backend.exceptions.http.AccountPendingVerificationException;
+import backend.exceptions.http.AccountSuspendedException;
+import backend.exceptions.http.CurrentPasswordIncorrectException;
 import backend.exceptions.http.ForbiddenException;
+import backend.exceptions.http.PasswordNotSetException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.exceptions.http.UnauthorizedException;
 import backend.models.core.User;
@@ -141,15 +146,43 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public boolean changePassword(UUID id, String currentPassword, String newPassword) {
+        return changePassword(id, currentPassword, newPassword, null);
+    }
+
+    @Override
+    public boolean changePassword(UUID id, String currentPassword, String newPassword, String keepSessionId) {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
-        if (!passwordEncoder.matches(currentPassword, user.getPassword())) {
-            throw new ForbiddenException("Current password is incorrect");
+        if (user.getPassword() == null) {
+            throw new PasswordNotSetException();
+        }
+        if (currentPassword == null || !passwordEncoder.matches(currentPassword, user.getPassword())) {
+            throw new CurrentPasswordIncorrectException();
         }
         user.setPassword(passwordEncoder.encode(newPassword));
         userRepository.save(user);
-        tokenService.revokeAllRefreshTokensForUser(id);
+        // Sign out everywhere else; the session that made the change stays signed in.
+        tokenService.revokeAllSessions(id, keepSessionId);
+        auditLogger.log(AuthAuditLogger.Event.PASSWORD_CHANGED, id.toString(), null);
         return true;
+    }
+
+    @Override
+    public void resetPassword(UUID id, String newPassword) {
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
+        validateAccountAccessible(user);
+        user.setPassword(passwordEncoder.encode(newPassword));
+        userRepository.save(user);
+        // Whoever held the old password may hold sessions too: end all of them.
+        tokenService.revokeAllRefreshTokensForUser(id);
+        auditLogger.log(AuthAuditLogger.Event.PASSWORD_RESET, id.toString(), null);
+    }
+
+    @Override
+    public Optional<User> findByEmail(String email) {
+        if (email == null || email.isBlank()) return Optional.empty();
+        return userRepository.findByEmail(normalizeEmail(email));
     }
 
     @Override
@@ -259,8 +292,12 @@ public class UserServiceImpl implements UserService {
 
     private void validateAccountAccessible(User user) {
         UserStatus status = user.getStatus();
-        if (status != UserStatus.ACTIVE && status != UserStatus.INACTIVE) {
-            throw new ForbiddenException("Account is " + status.name().toLowerCase().replace('_', ' '));
+        switch (status) {
+            case ACTIVE, INACTIVE -> { /* accessible */ }
+            case PENDING_VERIFICATION -> throw new AccountPendingVerificationException();
+            case SUSPENDED -> throw new AccountSuspendedException();
+            case DELETED -> throw new AccountDeletedException();
+            default -> throw new ForbiddenException("Account is " + status.name().toLowerCase().replace('_', ' '));
         }
     }
 }

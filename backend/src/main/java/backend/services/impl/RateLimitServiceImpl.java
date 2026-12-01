@@ -50,8 +50,8 @@ public class RateLimitServiceImpl implements RateLimitService {
         if (email == null || email.isBlank()) return;
         try {
             if (cache.exists(LOCKOUT_UNTIL_PREFIX + email)) {
-                throw new TooManyRequestException(
-                        "Too many failed login attempts. Please try again later.");
+                long ttl = cache.getTtlSeconds(LOCKOUT_UNTIL_PREFIX + email);
+                throw new backend.exceptions.http.AccountLockedException(ttl > 0 ? ttl : 60);
             }
         } catch (TooManyRequestException e) {
             throw e;

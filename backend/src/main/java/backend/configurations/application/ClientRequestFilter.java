@@ -167,7 +167,8 @@ public class ClientRequestFilter extends OncePerRequestFilter {
 
     // ── Device type ────────────────────────────────────────────────────
 
-    private static DeviceType resolveDeviceType(String ua) {
+    /** Also used to describe stored sessions (AuthController). */
+    public static DeviceType resolveDeviceType(String ua) {
         if (ua.isEmpty()) return DeviceType.UNKNOWN;
         if (BOT_PATTERN.matcher(ua).find())    return DeviceType.BOT;
         if (TABLET_PATTERN.matcher(ua).find()) return DeviceType.TABLET;
@@ -177,7 +178,7 @@ public class ClientRequestFilter extends OncePerRequestFilter {
 
     // ── Browser detection ──────────────────────────────────────────────
 
-    private static String resolveBrowser(String ua) {
+    public static String resolveBrowser(String ua) {
         if (ua.isEmpty()) return ClientInfo.UNKNOWN_VALUE;
 
         if (ua.contains("Edg/"))                              return extractVersion(ua, EDGE_VERSION, "Edge");
@@ -191,7 +192,7 @@ public class ClientRequestFilter extends OncePerRequestFilter {
 
     // ── OS detection ───────────────────────────────────────────────────
 
-    private static String resolveOs(String ua) {
+    public static String resolveOs(String ua) {
         if (ua.isEmpty()) return ClientInfo.UNKNOWN_VALUE;
 
         if (ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod"))

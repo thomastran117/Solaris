@@ -119,6 +119,9 @@ Keep `SPRING_JPA_HIBERNATE_DDL_AUTO=validate`. Flyway is the only schema owner.
 | `AUTH_RATE_WINDOW_SECONDS`                                                               | Fixed-window duration                                        |
 | `AUTH_LOCKOUT_THRESHOLD`, `AUTH_LOCKOUT_WINDOW_SECONDS`, `AUTH_LOCKOUT_DURATION_SECONDS` | Credential failure lockout                                   |
 | `DEVICE_VERIFICATION_TTL_SECONDS`                                                        | Device verification lifetime                                 |
+| `PASSWORD_RESET_TTL_SECONDS`                                                             | Password reset link lifetime (default 1800, 300–86400)       |
+| `AUTH_RECOVERY_PER_IP_LIMIT`, `AUTH_RECOVERY_PER_EMAIL_LIMIT`                            | Verification resend and forgot-password buckets (default 5 per IP, 3 per email) |
+| `AUTH_PASSWORD_CHANGE_LIMIT`                                                             | Password changes per user and resets per IP per window (default 5) |
 | `OAUTH_RETRY_*`, `OAUTH_CB_*`                                                            | OAuth retry and circuit-breaker policy                       |
 | `RECAPTCHA_CONNECT_TIMEOUT_MS`, `RECAPTCHA_READ_TIMEOUT_MS`, `RECAPTCHA_RETRY_*`         | Server-side captcha resilience                               |
 

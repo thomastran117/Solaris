@@ -145,6 +145,16 @@ public class GlobalExceptionHandler {
         return build(ex.getStatus(), ex.getMessage(), ex.errorCode(), details);
     }
 
+    @ExceptionHandler(backend.exceptions.http.AccountLockedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleAccountLocked(backend.exceptions.http.AccountLockedException ex) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("detail", ex.getDetail());
+        details.put("retryAfterSeconds", ex.getRetryAfterSeconds());
+        return ResponseEntity.status(ex.getStatus())
+                .header("Retry-After", Long.toString(ex.getRetryAfterSeconds()))
+                .body(ApiResponse.error(ex.getMessage(), new ApiError(ex.errorCode(), details)));
+    }
+
     @ExceptionHandler(AppHttpException.class)
     public ResponseEntity<ApiResponse<Void>> handleAppHttpError(AppHttpException ex) {
         Map<String, Object> details = null;
