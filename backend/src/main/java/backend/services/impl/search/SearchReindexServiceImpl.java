@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -56,6 +57,7 @@ public class SearchReindexServiceImpl implements SearchReindexService {
     private final ObjectMapper objectMapper;
     private final ExecutorService executor;
 
+    @Autowired // two constructors: this is the one Spring uses; the other injects a test executor
     public SearchReindexServiceImpl(IndexVersionManager indexVersionManager,
                                     ProductIndexingService indexingService,
                                     SearchIndexOutboxRepository outboxRepository,
