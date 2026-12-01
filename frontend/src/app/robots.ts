@@ -1,4 +1,5 @@
 import type { MetadataRoute } from "next";
+import { absoluteUrl } from "../lib/seo";
 
 /**
  * Account and merchant screens are private shells (they also send `noindex`).
@@ -23,10 +24,16 @@ const PRIVATE_PREFIXES = [
   "/auth/",
   "/invite/",
   "/api/",
+  "/revalidate",
 ];
 
 export default function robots(): MetadataRoute.Robots {
+  const origin = (process.env.NEXT_PUBLIC_FRONTEND_URL ?? "")
+    .trim()
+    .replace(/\/+$/, "");
   return {
     rules: [{ userAgent: "*", allow: "/", disallow: PRIVATE_PREFIXES }],
+    sitemap: absoluteUrl("/sitemap.xml"),
+    ...(origin ? { host: origin } : {}),
   };
 }

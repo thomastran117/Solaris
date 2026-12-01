@@ -7,7 +7,12 @@ import {
   loadPrimary,
 } from "../../../../api/server/storefront";
 import { getDefaultMarketplaceId } from "../../../../configuration/server";
-import { jsonLd, metaDescription, productJsonLd } from "../../../../lib/seo";
+import {
+  isProductIndexable,
+  jsonLd,
+  metaDescription,
+  productJsonLd,
+} from "../../../../lib/seo";
 
 // Incremental static regeneration: rendered on first request, then cached for 60 s.
 export const revalidate = 60;
@@ -39,6 +44,10 @@ export async function generateMetadata({
     title: product.name,
     description,
     alternates: { canonical },
+    // Hidden products stay buyable by direct link but must not be indexed (#95).
+    robots: isProductIndexable(product)
+      ? undefined
+      : { index: false, follow: true },
     openGraph: {
       type: "website",
       title: product.name,
@@ -54,7 +63,7 @@ export default async function Page({ params }: PageProps<"/products/[id]">) {
   const { mp, product } = await load(id);
   return (
     <Hydrate entries={[[productKeys.detail(mp, id), product]]}>
-      {product ? (
+      {product && isProductIndexable(product) ? (
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{

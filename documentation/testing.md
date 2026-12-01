@@ -166,7 +166,7 @@ The Python Playwright suite in `playwright/tests/` runs against a built frontend
 
 - **`test_homepage.py`.** Home page, `/healthz`, and a real 404 for unknown routes.
 - **`test_catalog_browse.py`.** Browse filters, sort and in-stock survive a reload; a failed search shows an error with retry rather than "No products found"; add-to-cart waits for a variant; `?variant=` survives a reload; a sold-out variant never offers add-to-cart.
-- **`test_storefront_ssr.py`.** Every server-rendered storefront page shows its content with JavaScript disabled and with no `opacity:0` left behind. With JavaScript enabled, pages hydrate without console errors. The file also checks product metadata and JSON-LD escaping, `404` for missing entities, `noindex` for filtered listings, and that server rendering never forwards cookies or `Authorization`.
+- **`test_storefront_ssr.py`.** Every server-rendered storefront page shows its content with JavaScript disabled and with no `opacity:0` left behind. With JavaScript enabled, pages hydrate without console errors. The file also checks product metadata and JSON-LD escaping, `404` for missing entities, `noindex` for filtered listings, and that server rendering never forwards cookies or `Authorization`. For #95 it also checks that a hidden product renders with `noindex` and no JSON-LD, `/sitemap.xml` lists the feed URLs (and not the hidden product), `robots.txt` references the sitemap, and `POST /revalidate` rejects a missing or wrong secret.
 - **`test_auth_boundary.py`.** It covers:
   - the proxy `307` to `/login?next=…`
   - protected HTML that contains no private data

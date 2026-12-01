@@ -126,6 +126,15 @@ For one tenant, `POST /companies/{companyId}/products/reindex` re-queues that co
 
 The reviews and reports indexes still use the copy-based rollover in their own admin endpoints.
 
+## Storefront Freshness and Sitemap
+
+Product and collection pages are cached for 60 seconds. After a catalog change the backend asks the storefront to drop the affected pages immediately:
+
+- If edits only appear after about a minute, check that `REVALIDATE_SECRET` (frontend) equals `STOREFRONT_REVALIDATE_SECRET` (backend) and that `STOREFRONT_REVALIDATE_URL` reaches the storefront from the backend container. Look for `[STOREFRONT]` warnings in the backend log.
+- A `401` from `/revalidate` means the secrets differ. A `400` means a malformed tag, which points to a backend bug.
+- Revalidation is best effort. Pages still converge within 60 seconds, so a storefront outage never blocks catalog writes.
+- `/sitemap.xml` is built per request from the backend's sitemap feeds, cached for an hour. A product disappears from it once it is unpublished, hidden (`listed=false`), removed from the marketplace or its vendor is suspended.
+
 ## Kafka Troubleshooting
 
 Check broker health and backend connectivity:
