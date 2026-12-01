@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, Menu } from "lucide-react";
+import { ArrowLeft, Lock, Menu } from "lucide-react";
 import NavLink, { isNavLinkActive } from "../navigation/NavLink";
 import FeedbackButton from "../feedback/FeedbackButton";
 import { ThemeToggle } from "../theme/ThemeToggle";
@@ -11,11 +11,17 @@ import { AccountMenu } from "../layout/AccountMenu";
 import { Wordmark } from "../layout/Wordmark";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
+import { EmptyState } from "../ui/EmptyState";
 import { Skeleton } from "../ui/Skeleton";
+import { Spinner } from "../ui/Spinner";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../ui/Sheet";
 import { cn } from "../../lib/cn";
 import { useAdminNav } from "./useAdminNav";
-import type { AdminNavGroup } from "./adminNav";
+import {
+  adminItemForPath,
+  canAccessAdminPath,
+  type AdminNavGroup,
+} from "./adminNav";
 
 const itemClass = ({ isActive }: { isActive: boolean }) =>
   cn(
@@ -89,11 +95,47 @@ function currentLabel(pathname: string, groups: AdminNavGroup[]): string {
   return best?.label ?? "Seller dashboard";
 }
 
+/** Shown instead of a workspace page the user's role or capabilities don't cover. */
+function AccessDenied() {
+  return (
+    <div className="mx-auto w-full max-w-3xl px-4 py-10 sm:px-6">
+      <h1 className="sr-only">Access denied</h1>
+      <EmptyState
+        icon={Lock}
+        title="You don't have access to this page"
+        description="Your account or role in this company doesn't include it. Ask the company owner if you need access."
+        action={
+          <Button asChild variant="outline">
+            <Link href="/admin">Go to the dashboard overview</Link>
+          </Button>
+        }
+      />
+    </div>
+  );
+}
+
 /** Sidebar layout for the merchant and staff workspace (/admin, /dashboard). */
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() ?? "/admin";
-  const { groups, loading } = useAdminNav();
+  const { groups, loading, access } = useAdminNav();
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Pages hidden from the nav are refused when opened directly too. While company
+  // capabilities load, hold pages that need them rather than flash their content.
+  const needsCapabilities = !!adminItemForPath(pathname)?.capabilities;
+  const page =
+    loading && needsCapabilities ? (
+      <div
+        className="flex justify-center py-16"
+        role="status"
+        aria-label="Loading"
+      >
+        <Spinner className="size-6 text-muted-foreground" />
+      </div>
+    ) : canAccessAdminPath(pathname, access) ? (
+      children
+    ) : (
+      <AccessDenied />
+    );
 
   return (
     <div className="flex min-h-dvh">
@@ -149,7 +191,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
           tabIndex={-1}
           className="flex-1 overflow-x-clip focus:outline-none"
         >
-          {children}
+          {page}
         </main>
       </div>
 

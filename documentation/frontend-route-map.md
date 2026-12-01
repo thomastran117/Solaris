@@ -105,7 +105,7 @@ Target: `(merchant)/layout.tsx` uses the same `RequireAuth` guard, sets `noindex
 | 39 | `/admin/collections/:id/products` | `AdminCollectionProductsPage.tsx` | `collections/[id]/products/page.tsx` | Not in the sidebar; reached from Collections |
 | 40 | `/admin/team` | `AdminTeamPage.tsx` | `team/page.tsx` | `MANAGE_COMPANY` (Settings → Team); the page checks capabilities |
 | 41 | `/admin/bulk-import` | `AdminBulkImportPage.tsx` | `bulk-import/page.tsx` | `MANAGE_PRODUCTS` or `MANAGE_INVENTORY` (Catalog → Bulk import) |
-| 42 | `/admin/reports` | `AdminReportsPage.tsx` | `reports/page.tsx` | `READ_ANALYTICS` (Insights → Reports) |
+| 42 | `/admin/reports` | `AdminReportsPage.tsx` | `reports/page.tsx` | `ADMIN` role (Platform → Reports): moderation of user-submitted reports, served by the admin-only `/admin/reports` API |
 | 43 | `/admin/loyalty` | `AdminLoyaltyPage.tsx` | `loyalty/page.tsx` | `MANAGE_PROMOTIONS` (Growth → Loyalty); the page checks role |
 | 44 | `/admin/feedback` | `AdminFeedbackPage.tsx` | `feedback/page.tsx` | Platform role `ADMIN` (Platform → Feedback) |
 | 45 | `/admin/announcements` | `AdminAnnouncementsPage.tsx` | `announcements/page.tsx` | `MANAGE_PRODUCTS` or `READ_PRODUCTS` (Growth → Announcements) |
@@ -118,7 +118,13 @@ Target: `(merchant)/layout.tsx` uses the same `RequireAuth` guard, sets `noindex
 | 52 | `/admin/drivers` | `DriverDispatchPage.tsx` | `drivers/page.tsx` | `FULFILL_ORDERS` (Orders → Delivery dispatch); uses STOMP WebSocket `/api/ws/delivery` (upgrade passes through the rewrite; verified in #86) |
 | 53 | `/admin/disputes` | `AdminDisputesPage.tsx` | `disputes/page.tsx` | Platform role `SUPPORT`, `MODERATOR`, or `ADMIN` (Platform → Chargebacks) |
 
-The sidebar column records which signed-in users see each link. Company items need membership plus any listed capability (from `useCompanyCapabilities` in `hooks/useCompanyRole.ts`) and mirror the backend's checks; purchase orders and transfers moved from `MANAGE_PRODUCTS` to `MANAGE_INVENTORY`, which is what their services require. It is informational only. Direct navigation to any of these URLs with a valid session reaches the page, and the backend rejects calls the user is not authorized to make.
+The sidebar column records which signed-in users see each link. Company items need membership plus any listed capability (from `useCompanyCapabilities` in `hooks/useCompanyRole.ts`) and mirror the backend's checks; purchase orders and transfers moved from `MANAGE_PRODUCTS` to `MANAGE_INVENTORY`, which is what their services require. `AdminShell` enforces the same rules on direct navigation (#92):
+
+- A URL maps to its most specific sidebar item. For example, `/admin/products/new` maps to Products.
+- When the user lacks the item's capability or role, the shell renders an access-denied state instead of the page. It does the same for `/admin` when the user has neither a company nor a staff role.
+- The backend still rejects every call the user is not authorized to make.
+
+See [Authorization](authorization.md#frontend-gating).
 
 ## New Routes and Files
 

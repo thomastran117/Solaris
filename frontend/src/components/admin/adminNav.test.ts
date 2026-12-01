@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { hasAdminAccess, visibleAdminNav, type AdminAccess } from "./adminNav";
+import {
+  adminItemForPath,
+  canAccessAdminPath,
+  hasAdminAccess,
+  visibleAdminNav,
+  type AdminAccess,
+} from "./adminNav";
 
 function hrefs(access: AdminAccess): string[] {
   return visibleAdminNav(access).flatMap((g) => g.items.map((i) => i.href));
@@ -85,5 +91,72 @@ describe("hasAdminAccess", () => {
     expect(hasAdminAccess({ companyId: null, role: "MODERATOR" })).toBe(true);
     expect(hasAdminAccess({ companyId: null, role: "USER" })).toBe(false);
     expect(hasAdminAccess({ companyId: null, role: null })).toBe(false);
+  });
+});
+
+describe("adminItemForPath", () => {
+  it("maps a page to the most specific nav item", () => {
+    expect(adminItemForPath("/admin")?.label).toBe("Overview");
+    expect(adminItemForPath("/admin/products/new")?.href).toBe(
+      "/admin/products"
+    );
+    expect(adminItemForPath("/admin/orders/abc")?.href).toBe("/admin/orders");
+    expect(adminItemForPath("/dashboard")?.href).toBe("/dashboard");
+  });
+
+  it("does not treat a prefix of a word as a parent", () => {
+    expect(adminItemForPath("/admin/productsx")).not.toEqual(
+      adminItemForPath("/admin/products")
+    );
+  });
+});
+
+describe("canAccessAdminPath", () => {
+  const member = (capabilities: AdminAccess["capabilities"]): AdminAccess => ({
+    companyId: "c1",
+    role: "USER",
+    capabilities,
+  });
+
+  it("follows the same rules as the nav", () => {
+    expect(
+      canAccessAdminPath("/admin/orders/1", member(["FULFILL_ORDERS"]))
+    ).toBe(true);
+    expect(canAccessAdminPath("/admin/team", member(["FULFILL_ORDERS"]))).toBe(
+      false
+    );
+    expect(canAccessAdminPath("/dashboard", member(["READ_ANALYTICS"]))).toBe(
+      true
+    );
+  });
+
+  it("refuses the whole workspace to users without a company or staff role", () => {
+    const shopper = { companyId: null, role: "USER", capabilities: [] };
+    expect(canAccessAdminPath("/admin", shopper)).toBe(false);
+    expect(canAccessAdminPath("/admin/disputes", shopper)).toBe(false);
+  });
+
+  it("treats report moderation as an admin-only platform tool", () => {
+    // Regression: it was gated by READ_ANALYTICS, which locked admins without a
+    // company out of /admin/reports and showed it to company analysts.
+    const admin = { companyId: null, role: "ADMIN", capabilities: [] };
+    expect(canAccessAdminPath("/admin/reports", admin)).toBe(true);
+    expect(
+      canAccessAdminPath("/admin/reports", member(["READ_ANALYTICS"]))
+    ).toBe(false);
+    expect(
+      canAccessAdminPath("/admin/reports", {
+        companyId: null,
+        role: "SUPPORT",
+        capabilities: [],
+      })
+    ).toBe(false);
+  });
+
+  it("lets staff reach platform tools but not company pages", () => {
+    const support = { companyId: null, role: "SUPPORT", capabilities: [] };
+    expect(canAccessAdminPath("/admin/disputes", support)).toBe(true);
+    expect(canAccessAdminPath("/admin/feedback", support)).toBe(false);
+    expect(canAccessAdminPath("/admin/products", support)).toBe(false);
   });
 });

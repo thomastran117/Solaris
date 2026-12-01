@@ -180,13 +180,6 @@ export const ADMIN_NAV: readonly AdminNavGroup[] = [
         icon: BarChart3,
         capabilities: ["READ_ANALYTICS"],
       },
-      {
-        href: "/admin/reports",
-        label: "Reports",
-        description: "Pricing and sales reports.",
-        icon: FileText,
-        capabilities: ["READ_ANALYTICS"],
-      },
     ],
   },
   {
@@ -218,6 +211,15 @@ export const ADMIN_NAV: readonly AdminNavGroup[] = [
         icon: ShieldAlert,
         // Disputes are raised against the platform account, not a company.
         roles: STAFF_ROLES,
+      },
+      {
+        href: "/admin/reports",
+        label: "Reports",
+        description: "Review content reported by users.",
+        icon: FileText,
+        // Moderation of user reports: AdminReportController is @RequireAuth(ADMIN),
+        // not a company capability.
+        roles: ["ADMIN"],
       },
       {
         href: "/admin/feedback",
@@ -256,6 +258,46 @@ export function visibleAdminNav(access: AdminAccess): AdminNavGroup[] {
     ...group,
     items: group.items.filter((item) => canSeeAdminItem(item, access)),
   })).filter((group) => group.items.length > 0);
+}
+
+function matchesPath(pathname: string, item: AdminNavItem): boolean {
+  if (item.end) return pathname === item.href;
+  return pathname === item.href || pathname.startsWith(`${item.href}/`);
+}
+
+/**
+ * The nav item a workspace URL belongs to: the most specific item whose href is
+ * the path or a parent of it (`/admin/products/new` → Products). Null when no item
+ * covers the path.
+ */
+export function adminItemForPath(pathname: string): AdminNavItem | null {
+  let best: AdminNavItem | null = null;
+  for (const group of ADMIN_NAV) {
+    for (const item of group.items) {
+      if (
+        matchesPath(pathname, item) &&
+        item.href.length > (best?.href.length ?? -1)
+      ) {
+        best = item;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Whether the workspace page at `pathname` should render for this user. It mirrors
+ * the nav rules, so a page that is hidden from the sidebar is also refused when
+ * opened directly. The backend still authorizes every API call; this only keeps
+ * people from landing on a page whose every request would be refused.
+ */
+export function canAccessAdminPath(
+  pathname: string,
+  access: AdminAccess
+): boolean {
+  if (!hasAdminAccess(access)) return false;
+  const item = adminItemForPath(pathname);
+  return item === null || canSeeAdminItem(item, access);
 }
 
 /** Whether to offer the seller/staff workspace at all. */
