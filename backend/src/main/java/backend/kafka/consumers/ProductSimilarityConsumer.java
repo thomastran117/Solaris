@@ -46,6 +46,10 @@ public class ProductSimilarityConsumer {
                     meterRegistry.counter("similarity_recompute_failed_total").increment();
                 }
             }
+            case REFRESHED -> {
+                // Only derived fields (stock, variants, images, promotions, vendor status) changed —
+                // nothing the similarity score depends on.
+            }
             case DELETED -> {
                 // FK cascade on product_similarity handles cleanup — nothing to do here
             }

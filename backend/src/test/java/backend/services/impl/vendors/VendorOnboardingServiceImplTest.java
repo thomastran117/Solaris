@@ -77,7 +77,8 @@ class VendorOnboardingServiceImplTest {
                 companyAccessService,
                 userRepository,
                 paymentService,
-                cacheService);
+                cacheService,
+                org.mockito.Mockito.mock(org.springframework.context.ApplicationEventPublisher.class));
     }
 
     // ─── applyToMarketplace ───────────────────────────────────────────────────

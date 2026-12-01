@@ -46,7 +46,8 @@ class VendorSLAEvaluationSchedulerTest {
                 metricRepository,
                 breachRepository,
                 analyticsRepository,
-                marketplaceVendorRepository);
+                marketplaceVendorRepository,
+                org.mockito.Mockito.mock(org.springframework.context.ApplicationEventPublisher.class));
     }
 
     // ─── runEvaluationCycle ───────────────────────────────────────────────────

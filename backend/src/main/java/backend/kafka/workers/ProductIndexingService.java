@@ -4,13 +4,17 @@ import backend.configurations.environment.EnvironmentSetting;
 import backend.documents.BundleDocument;
 import backend.documents.ProductDocument;
 import backend.models.core.IndexingFailure;
+import backend.models.core.MarketplaceVendor;
 import backend.models.core.Product;
 import backend.models.core.ProductBundle;
+import backend.models.core.ProductVariant;
 import backend.models.core.PromotionRule;
 import backend.models.enums.PromotionRuleType;
+import backend.models.enums.VendorStatus;
 import backend.repositories.BundleRepository;
 import backend.repositories.CollectionProductRepository;
 import backend.repositories.IndexingFailureRepository;
+import backend.repositories.MarketplaceVendorRepository;
 import backend.repositories.ProductRepository;
 import backend.repositories.PromotionRuleRepository;
 import backend.repositories.search.BundleSearchRepository;
@@ -24,27 +28,56 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
 
+/**
+ * Builds and writes the Elasticsearch product/bundle projection.
+ *
+ * <p>Two entry points:
+ * <ul>
+ *   <li><b>Synchronous</b> ({@link #syncProducts}, {@link #deleteProducts}, …) — used by the Kafka
+ *       indexing consumer and the retry scheduler. They re-read PostgreSQL, write to Elasticsearch
+ *       and <em>throw</em> on failure, so the caller (Kafka error handler / retry bookkeeping)
+ *       decides what happens next. Ids that no longer exist in PostgreSQL are removed from the
+ *       index, which makes every call idempotent and order-independent.</li>
+ *   <li><b>Bulk</b> ({@link #reindexAll}, {@link #reindexCompany}, startup backfill) — pages ids
+ *       into a bounded queue drained by worker threads. Enqueueing blocks when the queue is full
+ *       (back-pressure) and a task that still cannot be queued, or whose write fails, is recorded
+ *       in {@code indexing_failures} for the retry scheduler — never silently dropped.</li>
+ * </ul>
+ */
 @Component
 public class ProductIndexingService implements ApplicationRunner {
 
-    private record FailurePair(UUID documentId, UUID companyId) {}
-
     private static final Logger log = LoggerFactory.getLogger(ProductIndexingService.class);
+
+    /** Smallest UUID — the keyset cursor's starting point. */
+    private static final UUID FIRST_ID = new UUID(0L, 0L);
+    private static final int ID_PAGE_SIZE = 500;
+    /** How long a bulk enqueue waits for queue space before recording the task as a failure. */
+    static final long ENQUEUE_TIMEOUT_SECONDS = 30;
 
     private final ProductSearchRepository productSearchRepository;
     private final BundleSearchRepository bundleSearchRepository;
@@ -52,11 +85,12 @@ public class ProductIndexingService implements ApplicationRunner {
     private final BundleRepository bundleRepository;
     private final PromotionRuleRepository promotionRuleRepository;
     private final CollectionProductRepository collectionProductRepository;
-    private final backend.repositories.MarketplaceVendorRepository marketplaceVendorRepository;
+    private final MarketplaceVendorRepository marketplaceVendorRepository;
     private final PromotionConfigValidator configValidator;
     private final IndexingFailureRepository failureRepository;
     private final IndexVersionManager indexVersionManager;
     private final EnvironmentSetting env;
+    private final TransactionTemplate readOnlyTx;
 
     private volatile LinkedBlockingQueue<IndexingTask> taskQueue;
     private volatile ExecutorService workerPool;
@@ -68,11 +102,12 @@ public class ProductIndexingService implements ApplicationRunner {
             BundleRepository bundleRepository,
             PromotionRuleRepository promotionRuleRepository,
             CollectionProductRepository collectionProductRepository,
-            backend.repositories.MarketplaceVendorRepository marketplaceVendorRepository,
+            MarketplaceVendorRepository marketplaceVendorRepository,
             PromotionConfigValidator configValidator,
             IndexingFailureRepository failureRepository,
             IndexVersionManager indexVersionManager,
-            EnvironmentSetting env) {
+            EnvironmentSetting env,
+            PlatformTransactionManager transactionManager) {
         this.productSearchRepository = productSearchRepository;
         this.bundleSearchRepository = bundleSearchRepository;
         this.productRepository = productRepository;
@@ -84,6 +119,8 @@ public class ProductIndexingService implements ApplicationRunner {
         this.failureRepository = failureRepository;
         this.indexVersionManager = indexVersionManager;
         this.env = env;
+        this.readOnlyTx = new TransactionTemplate(transactionManager);
+        this.readOnlyTx.setReadOnly(true);
     }
 
     @PostConstruct
@@ -117,74 +154,124 @@ public class ProductIndexingService implements ApplicationRunner {
     }
 
     // -------------------------------------------------------------------------
-    // Public API — called by Kafka consumers, startup reindex, and retry scheduler
+    // Synchronous API — Kafka consumer and retry scheduler. Throws on failure.
     // -------------------------------------------------------------------------
 
     /**
-     * @param companyId must be passed explicitly — product.getCompany().getId() resolved
-     *                  while the entity is still loaded in the calling
-     *                  JPA session (prevents lazy-load in workers)
+     * Rebuilds the documents for {@code productIds} from PostgreSQL and writes them; ids with no
+     * product row are deleted from the index instead.
      */
-    public void indexProduct(Product product, UUID companyId) {
-        submit(new IndexingTask.IndexProduct(product, companyId));
+    public void syncProducts(Collection<UUID> productIds) {
+        Set<UUID> ids = new LinkedHashSet<>(productIds);
+        if (ids.isEmpty()) return;
+        List<ProductDocument> docs = readOnlyTx.execute(status ->
+                productRepository.findAllByIdInWithCompany(ids).stream()
+                        .map(p -> toProductDocument(p, p.getCompany().getId()))
+                        .toList());
+        Set<UUID> missing = new LinkedHashSet<>(ids);
+        if (docs != null) {
+            docs.forEach(d -> missing.remove(d.getId()));
+            if (!docs.isEmpty()) productSearchRepository.saveAll(docs);
+        }
+        if (!missing.isEmpty()) productSearchRepository.deleteAllById(missing);
     }
 
-    public void removeProduct(UUID productId) {
-        submit(new IndexingTask.RemoveProduct(productId));
+    public void deleteProducts(Collection<UUID> productIds) {
+        if (productIds.isEmpty()) return;
+        productSearchRepository.deleteAllById(new LinkedHashSet<>(productIds));
     }
 
-    public void indexBundle(ProductBundle bundle) {
-        submit(new IndexingTask.IndexBundle(bundle));
+    /** Bundle counterpart of {@link #syncProducts}. */
+    public void syncBundles(Collection<UUID> bundleIds) {
+        Set<UUID> ids = new LinkedHashSet<>(bundleIds);
+        if (ids.isEmpty()) return;
+        List<BundleDocument> docs = readOnlyTx.execute(status ->
+                bundleRepository.findAllById(ids).stream().map(this::toBundleDocument).toList());
+        Set<UUID> missing = new LinkedHashSet<>(ids);
+        if (docs != null) {
+            docs.forEach(d -> missing.remove(d.getId()));
+            if (!docs.isEmpty()) bundleSearchRepository.saveAll(docs);
+        }
+        if (!missing.isEmpty()) bundleSearchRepository.deleteAllById(missing);
     }
 
-    public void removeBundle(UUID bundleId) {
-        submit(new IndexingTask.RemoveBundle(bundleId));
+    public void deleteBundles(Collection<UUID> bundleIds) {
+        if (bundleIds.isEmpty()) return;
+        bundleSearchRepository.deleteAllById(new LinkedHashSet<>(bundleIds));
     }
 
     // -------------------------------------------------------------------------
-    // Full reindex — queues all documents for a company or the entire catalog
+    // Bulk reindex — pages ids into the worker queue
     // -------------------------------------------------------------------------
 
     public void reindexCompany(UUID companyId) {
-        productRepository.findAllByCompanyIdWithCompany(companyId)
-                .forEach(p -> submit(new IndexingTask.IndexProduct(p, companyId)));
-        bundleRepository.findAllByCompanyId(companyId)
-                .forEach(b -> submit(new IndexingTask.IndexBundle(b)));
-        log.info("[SEARCH INDEX] Full reindex triggered for company {}", companyId);
+        int products = enqueueAll((after, page) -> productRepository.findIdsByCompanyAfter(companyId, after, page),
+                id -> submit(new IndexingTask.IndexProduct(id)));
+        int bundles = enqueueAll((after, page) -> bundleRepository.findIdsByCompanyAfter(companyId, after, page),
+                id -> submit(new IndexingTask.IndexBundle(id)));
+        log.info("[SEARCH INDEX] Reindex queued for company {}: {} product(s), {} bundle(s)", companyId, products, bundles);
     }
 
     public void reindexAll() {
-        productRepository.findAllWithCompany()
-                .forEach(p -> submit(new IndexingTask.IndexProduct(p, p.getCompany().getId())));
-        bundleRepository.findAll()
-                .forEach(b -> submit(new IndexingTask.IndexBundle(b)));
-        log.info("[SEARCH INDEX] Global full reindex triggered");
+        int products = enqueueAllProducts();
+        int bundles = enqueueAllBundles();
+        log.info("[SEARCH INDEX] Global reindex queued: {} product(s), {} bundle(s)", products, bundles);
     }
 
-    private void submit(IndexingTask task) {
-        if (!taskQueue.offer(task)) {
-            log.warn("[SEARCH INDEX] Queue full — dropping task: {}", task);
+    private int enqueueAllProducts() {
+        return enqueueAll(productRepository::findIdsAfter, id -> submit(new IndexingTask.IndexProduct(id)));
+    }
+
+    private int enqueueAllBundles() {
+        return enqueueAll(bundleRepository::findIdsAfter, id -> submit(new IndexingTask.IndexBundle(id)));
+    }
+
+    /** Walks an id keyset in pages of {@link #ID_PAGE_SIZE}, handing each id to {@code sink}. */
+    private int enqueueAll(BiFunction<UUID, PageRequest, List<UUID>> pageFetcher, Consumer<UUID> sink) {
+        UUID after = FIRST_ID;
+        int total = 0;
+        while (true) {
+            List<UUID> page = pageFetcher.apply(after, PageRequest.ofSize(ID_PAGE_SIZE));
+            if (page == null || page.isEmpty()) return total;
+            page.forEach(sink);
+            total += page.size();
+            if (page.size() < ID_PAGE_SIZE) return total;
+            after = page.get(page.size() - 1);
+        }
+    }
+
+    /**
+     * Blocks for up to {@link #ENQUEUE_TIMEOUT_SECONDS} while the queue is full (back-pressure on
+     * the bulk caller); if space still doesn't free up the task is recorded for the retry
+     * scheduler rather than dropped.
+     */
+    void submit(IndexingTask task) {
+        try {
+            if (taskQueue.offer(task, ENQUEUE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) return;
+            log.warn("[SEARCH INDEX] Queue still full after {}s — recording {} for retry", ENQUEUE_TIMEOUT_SECONDS, task);
+            recordFailures(List.of(task), "indexing queue full");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            recordFailures(List.of(task), "interrupted while enqueueing");
         }
     }
 
     // -------------------------------------------------------------------------
-    // Startup reindex — non-blocking: queues all entities, workers drain async
+    // Startup backfill — non-blocking for an empty index
     // -------------------------------------------------------------------------
 
     @Override
     public void run(ApplicationArguments args) {
         indexVersionManager.ensureIndexExists("products");
         indexVersionManager.ensureIndexExists("bundles");
-        // Bring an index that predates new document fields (e.g. createdAt, stock, name.sort) up to
-        // the current mapping before any document is written to it.
+        // Bring an index that predates new document fields (e.g. createdAt, stock, name.sort,
+        // inStock, vendorActive) up to the current mapping before any document is written to it.
         indexVersionManager.applyCurrentMapping("products");
         indexVersionManager.applyCurrentMapping("bundles");
 
         try {
             if (productSearchRepository.count() == 0) {
-                productRepository.findAllWithCompany()
-                        .forEach(p -> submit(new IndexingTask.IndexProduct(p, p.getCompany().getId())));
-                log.info("[SEARCH INDEX] Queued existing products for initial indexing");
+                log.info("[SEARCH INDEX] Queued {} existing product(s) for initial indexing", enqueueAllProducts());
             }
         } catch (Exception e) {
             log.warn("[SEARCH INDEX] Product startup reindex skipped: {}", e.getMessage());
@@ -192,9 +279,7 @@ public class ProductIndexingService implements ApplicationRunner {
 
         try {
             if (bundleSearchRepository.count() == 0) {
-                bundleRepository.findAll()
-                        .forEach(b -> submit(new IndexingTask.IndexBundle(b)));
-                log.info("[SEARCH INDEX] Queued existing bundles for initial indexing");
+                log.info("[SEARCH INDEX] Queued {} existing bundle(s) for initial indexing", enqueueAllBundles());
             }
         } catch (Exception e) {
             log.warn("[SEARCH INDEX] Bundle startup reindex skipped: {}", e.getMessage());
@@ -221,95 +306,49 @@ public class ProductIndexingService implements ApplicationRunner {
                 log.warn("[SEARCH INDEX] Worker error: {}", e.getMessage());
             }
         }
-        // Drain remaining tasks on shutdown
+        // Whatever is still queued at shutdown is recorded for the retry scheduler, not written:
+        // the database may already be closing, and the record survives a restart.
         List<IndexingTask> remaining = new ArrayList<>();
         taskQueue.drainTo(remaining);
         if (!remaining.isEmpty()) {
-            try {
-                processBatch(remaining);
-            } catch (Exception e) {
-                log.warn("[SEARCH INDEX] Shutdown drain error: {}", e.getMessage());
-            }
+            recordFailures(remaining, "application shutdown before indexing");
         }
     }
 
-    private void processBatch(List<IndexingTask> batch) {
-        List<ProductDocument> toIndex         = new ArrayList<>();
-        List<UUID>            toRemove        = new ArrayList<>();
-        List<BundleDocument>  bundlesToIndex  = new ArrayList<>();
-        List<UUID>            bundlesToRemove = new ArrayList<>();
-
-        for (IndexingTask task : batch) {
-            switch (task) {
-                case IndexingTask.IndexProduct  t -> toIndex.add(toProductDocument(t.product(), t.companyId()));
-                case IndexingTask.RemoveProduct t -> toRemove.add(t.productId());
-                case IndexingTask.IndexBundle   t -> bundlesToIndex.add(toBundleDocument(t.bundle()));
-                case IndexingTask.RemoveBundle  t -> bundlesToRemove.add(t.bundleId());
-            }
-        }
-
-        if (!toIndex.isEmpty()) {
-            try { productSearchRepository.saveAll(toIndex); }
-            catch (Exception e) {
-                log.warn("[SEARCH INDEX] saveAll products failed: {}", e.getMessage());
-                persistFailures("PRODUCT", "INDEX",
-                        toIndex.stream().map(d -> new FailurePair(d.getId(), d.getCompanyId())).toList(),
-                        e.getMessage());
-            }
-        }
-        if (!toRemove.isEmpty()) {
-            try { productSearchRepository.deleteAllById(toRemove); }
-            catch (Exception e) {
-                log.warn("[SEARCH INDEX] deleteAll products failed: {}", e.getMessage());
-                persistRemoveFailures("PRODUCT", toRemove, e.getMessage());
-            }
-        }
-        if (!bundlesToIndex.isEmpty()) {
-            try { bundleSearchRepository.saveAll(bundlesToIndex); }
-            catch (Exception e) {
-                log.warn("[SEARCH INDEX] saveAll bundles failed: {}", e.getMessage());
-                persistFailures("BUNDLE", "INDEX",
-                        bundlesToIndex.stream().map(d -> new FailurePair(d.getId(), d.getCompanyId())).toList(),
-                        e.getMessage());
-            }
-        }
-        if (!bundlesToRemove.isEmpty()) {
-            try { bundleSearchRepository.deleteAllById(bundlesToRemove); }
-            catch (Exception e) {
-                log.warn("[SEARCH INDEX] deleteAll bundles failed: {}", e.getMessage());
-                persistRemoveFailures("BUNDLE", bundlesToRemove, e.getMessage());
-            }
-        }
+    void processBatch(List<IndexingTask> batch) {
+        runRecordingFailures(batch, IndexingTask.IndexProduct.class, this::syncProducts);
+        runRecordingFailures(batch, IndexingTask.RemoveProduct.class, this::deleteProducts);
+        runRecordingFailures(batch, IndexingTask.IndexBundle.class, this::syncBundles);
+        runRecordingFailures(batch, IndexingTask.RemoveBundle.class, this::deleteBundles);
     }
 
-    private void persistFailures(String docType, String operation, List<FailurePair> idPairs, String errorMessage) {
+    private void runRecordingFailures(List<IndexingTask> batch, Class<? extends IndexingTask> type,
+                                      Consumer<Collection<UUID>> action) {
+        List<IndexingTask> tasks = batch.stream().filter(type::isInstance).toList();
+        if (tasks.isEmpty()) return;
         try {
-            for (FailurePair pair : idPairs) {
+            action.accept(tasks.stream().map(IndexingTask::id).toList());
+        } catch (Exception e) {
+            log.warn("[SEARCH INDEX] {} batch of {} failed: {}", type.getSimpleName(), tasks.size(), e.getMessage());
+            recordFailures(tasks, e.getMessage());
+        }
+    }
+
+    /** Persists {@code indexing_failures} rows so the retry scheduler picks the tasks up. Never throws. */
+    void recordFailures(List<IndexingTask> tasks, String errorMessage) {
+        try {
+            for (IndexingTask task : tasks) {
                 IndexingFailure f = new IndexingFailure();
-                f.setDocumentType(docType);
-                f.setDocumentId(pair.documentId());
-                f.setCompanyId(pair.companyId());
-                f.setOperation(operation);
+                f.setDocumentType(task instanceof IndexingTask.IndexBundle || task instanceof IndexingTask.RemoveBundle
+                        ? "BUNDLE" : "PRODUCT");
+                f.setOperation(task instanceof IndexingTask.RemoveProduct || task instanceof IndexingTask.RemoveBundle
+                        ? "REMOVE" : "INDEX");
+                f.setDocumentId(task.id());
                 f.setErrorMessage(truncate(errorMessage, 500));
                 failureRepository.save(f);
             }
         } catch (Exception ex) {
-            log.error("[SEARCH INDEX] Failed to persist DLQ record: {}", ex.getMessage());
-        }
-    }
-
-    private void persistRemoveFailures(String docType, List<UUID> ids, String errorMessage) {
-        try {
-            for (UUID id : ids) {
-                IndexingFailure f = new IndexingFailure();
-                f.setDocumentType(docType);
-                f.setDocumentId(id);
-                f.setOperation("REMOVE");
-                f.setErrorMessage(truncate(errorMessage, 500));
-                failureRepository.save(f);
-            }
-        } catch (Exception ex) {
-            log.error("[SEARCH INDEX] Failed to persist DLQ record: {}", ex.getMessage());
+            log.error("[SEARCH INDEX] Failed to persist indexing failure record(s): {}", ex.getMessage());
         }
     }
 
@@ -318,10 +357,11 @@ public class ProductIndexingService implements ApplicationRunner {
     }
 
     // -------------------------------------------------------------------------
-    // Document builders
+    // Document builders — must run inside a (read-only) transaction so lazy
+    // associations (variants, attributes, company) resolve.
     // -------------------------------------------------------------------------
 
-    private ProductDocument toProductDocument(Product p, UUID companyId) {
+    ProductDocument toProductDocument(Product p, UUID companyId) {
         Instant now = Instant.now();
         List<PromotionRule> rules = promotionRuleRepository.findActiveRulesForProduct(companyId, p.getId(), now);
 
@@ -340,28 +380,33 @@ public class ProductIndexingService implements ApplicationRunner {
         boolean hasActiveDiscount = bestSaving.compareTo(BigDecimal.ZERO) > 0;
         BigDecimal discountedPrice = hasActiveDiscount ? p.getPrice().subtract(bestSaving) : null;
 
-        // vendorName: safe access — may not be loaded in async worker threads
         String vendorName = null;
         try { vendorName = p.getCompany().getName(); } catch (Exception ignored) {}
 
-        // Resolve the MarketplaceVendor.id for marketplace products so the indexed vendorId matches
-        // the id the public catalog API exposes and filters on (NOT the owning company id).
+        // Resolve the MarketplaceVendor for marketplace products: its id is what the public catalog
+        // API exposes and filters on (NOT the owning company id), and its status decides whether
+        // the listing is visible. No vendor row = first-party listing, always active.
         UUID marketplaceVendorId = null;
+        boolean vendorActive = true;
         if (p.getMarketplaceId() != null) {
             try {
-                marketplaceVendorId = marketplaceVendorRepository
-                        .findByMarketplaceIdAndVendorCompanyId(p.getMarketplaceId(), companyId)
-                        .map(mv -> mv.getId())
-                        .orElse(null);
-            } catch (Exception ignored) {}
+                Optional<MarketplaceVendor> vendor = marketplaceVendorRepository
+                        .findByMarketplaceIdAndVendorCompanyId(p.getMarketplaceId(), companyId);
+                if (vendor.isPresent()) {
+                    marketplaceVendorId = vendor.get().getId();
+                    vendorActive = vendor.get().getStatus() == VendorStatus.APPROVED;
+                }
+            } catch (Exception e) {
+                log.warn("[SEARCH INDEX] Failed to resolve marketplace vendor for product {}: {}", p.getId(), e.getMessage());
+            }
         }
 
         String nameCompletion = p.getName() != null
                 ? p.getName() + (p.getBrand() != null ? " " + p.getBrand() : "")
                 : null;
 
-        // Active collection ids — loaded once per indexing call. Empty when the product isn't
-        // a member of any collection; null when the lookup fails (Redis-style: don't propagate).
+        // Active collection ids. Empty when the product isn't a member of any collection; null when
+        // the lookup fails (don't propagate — the document is still worth writing).
         List<UUID> collectionIds = null;
         try {
             collectionIds = collectionProductRepository.findProductCollectionPairs(List.of(p.getId()))
@@ -385,9 +430,6 @@ public class ProductIndexingService implements ApplicationRunner {
             pinnedRank = null;
         }
 
-        // Attributes are a lazy collection and this runs on an async worker thread with no open
-        // session — guard the access like vendorName / collectionIds above so an incremental
-        // re-index (whose fetch query doesn't JOIN FETCH attributes) doesn't crash the whole batch.
         String attributeText = null;
         try {
             if (p.getAttributes() != null && !p.getAttributes().isEmpty()) {
@@ -431,8 +473,29 @@ public class ProductIndexingService implements ApplicationRunner {
                 collectionIds,
                 attributeText,
                 p.getCreatedAt(),
-                p.getStock()
+                p.getStock(),
+                isInStock(p),
+                vendorActive
         );
+    }
+
+    /**
+     * Whether the product can be bought right now. Mirrors the checks at order creation: the
+     * product must be purchasable; with variants, at least one purchasable variant must be
+     * available; without, the product's own stock decides. Null stock means "not tracked".
+     */
+    static boolean isInStock(Product p) {
+        if (!p.isPurchasable()) return false;
+        List<ProductVariant> variants = p.getVariants();
+        if (variants != null && !variants.isEmpty()) {
+            return variants.stream().anyMatch(v ->
+                    v.isPurchasable() && isAvailable(v.getStock(), v.isBackorderEnabled()));
+        }
+        return isAvailable(p.getStock(), p.isBackorderEnabled());
+    }
+
+    private static boolean isAvailable(Integer stock, boolean backorderEnabled) {
+        return stock == null || stock > 0 || backorderEnabled;
     }
 
     /**
@@ -459,7 +522,7 @@ public class ProductIndexingService implements ApplicationRunner {
         return BigDecimal.ZERO;
     }
 
-    private BundleDocument toBundleDocument(ProductBundle b) {
+    BundleDocument toBundleDocument(ProductBundle b) {
         return new BundleDocument(
                 b.getId(),
                 b.getCompany().getId(),

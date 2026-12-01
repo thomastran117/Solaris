@@ -91,6 +91,19 @@ public interface ProductRepository extends JpaRepository<Product, java.util.UUID
            countQuery = "SELECT COUNT(p) FROM Product p")
     Page<Product> findAllWithCompanyPaged(Pageable pageable);
 
+    /** Keyset page of product ids for bulk reindex — ids only, so a full pass never holds entities in memory. */
+    @Query("SELECT p.id FROM Product p WHERE p.id > :after ORDER BY p.id")
+    List<java.util.UUID> findIdsAfter(@Param("after") java.util.UUID after, Pageable pageable);
+
+    /** As {@link #findIdsAfter} restricted to one company. */
+    @Query("SELECT p.id FROM Product p WHERE p.company.id = :companyId AND p.id > :after ORDER BY p.id")
+    List<java.util.UUID> findIdsByCompanyAfter(@Param("companyId") java.util.UUID companyId,
+                                               @Param("after") java.util.UUID after, Pageable pageable);
+
+    /** Batch load for the search indexer — company fetched in the same query (no owner join, unlike findByIdWithCompanyOwner). */
+    @Query("SELECT p FROM Product p JOIN FETCH p.company WHERE p.id IN :ids")
+    List<Product> findAllByIdInWithCompany(@Param("ids") Collection<java.util.UUID> ids);
+
     /** Full scan — OOM-prone for large datasets. Prefer the paginated overload for new callers. */
     @Query("SELECT p FROM Product p JOIN FETCH p.company WHERE p.company.id = :companyId")
     List<Product> findAllByCompanyIdWithCompany(@Param("companyId") java.util.UUID companyId);

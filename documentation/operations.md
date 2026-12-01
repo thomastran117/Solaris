@@ -89,11 +89,24 @@ The `-v` command permanently removes this Compose project's PostgreSQL, Redis, E
 PostgreSQL is authoritative; Elasticsearch is a derived read model.
 
 - Confirm Elasticsearch is healthy before debugging application indexing.
-- Inspect backend logs for queue saturation, retry, or dead-letter messages.
+- Inspect backend logs for `[SEARCH OUTBOX]`, `[SEARCH INDEX]`, `[SEARCH RETRY]`, and `[SEARCH DRIFT]` messages.
 - Check `ES_HOST`, `ES_PORT`, `ES_SCHEME`, and credentials.
 - Use the product reindex administration path only with an authorized account and after understanding the workload.
 - A search miss immediately after a write can be eventual-consistency delay rather than lost database data.
 - New fields added to a search document class are applied to the live index at startup. Run `POST /admin/search/reindex` once with an admin account to backfill them on existing documents; until then, catalog sorts on the new fields still succeed and place documents that lack the field last. If the startup log reports that the current mapping could not be applied, the same endpoint rolls over to a freshly mapped index.
+
+### Index change pipeline and failure remediation
+
+Every change that affects a search document — product and bundle edits, variants, images, attributes, stock movements, promotion rules, vendor status and company renames — writes a row to `search_index_outbox` in the same transaction. The relay publishes pending rows to `product-events`/`bundle-events` and marks them published; the indexing consumer re-reads PostgreSQL and writes or removes the document before committing its offset. Each stage fails differently:
+
+| Symptom | Where it waits | What to do |
+| ------- | -------------- | ---------- |
+| Kafka unavailable | `search_index_outbox` rows with `published_at IS NULL`, `attempts` rising, backoff up to 5 minutes | Restore Kafka; the relay drains the backlog automatically. Nothing is dropped. Count with `SELECT count(*) FROM search_index_outbox WHERE published_at IS NULL`. |
+| Elasticsearch rejects writes | `indexing_failures` rows (after three consumer attempts) | Retried automatically every `ES_RETRY_INTERVAL_MS`, up to 5 attempts, then `EXHAUSTED` and reported hourly as `[SEARCH DRIFT]`. |
+| `EXHAUSTED` failures | `GET /admin/search/failures?status=EXHAUSTED` (admin) | Fix the cause, then `POST /admin/search/failures/{id}/retry`. `resolved=false` returns the row to automatic retries with a fresh budget. Retries are state-based: a product that no longer exists is removed from the index. |
+| Record with no usable id | `product-events.dlq` | Rare (corrupt key and payload). Identify the aggregate from the record and re-save it, or run a reindex. |
+
+Published outbox rows are purged after `SEARCH_OUTBOX_RETENTION_DAYS`.
 
 ## Kafka Troubleshooting
 

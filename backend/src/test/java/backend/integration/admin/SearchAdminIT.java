@@ -4,8 +4,16 @@ import backend.integration.AbstractIntegrationIT;
 import backend.models.core.User;
 import backend.models.enums.UserRole;
 import backend.models.enums.UserStatus;
+import backend.models.core.IndexingFailure;
+import backend.models.enums.IndexingFailureStatus;
+import backend.repositories.IndexingFailureRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 
+import java.util.UUID;
+
+import static org.hamcrest.Matchers.hasSize;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -76,5 +84,68 @@ class SearchAdminIT extends AbstractIntegrationIT {
     void reindex_unauthenticated_returns401() throws Exception {
         mockMvc.perform(post("/admin/search/reindex"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    // ── GET /admin/search/failures, POST /admin/search/failures/{id}/retry ─────
+
+    @Autowired private IndexingFailureRepository failureRepository;
+
+    private IndexingFailure exhaustedFailure() {
+        IndexingFailure f = new IndexingFailure();
+        f.setDocumentType("PRODUCT");
+        f.setDocumentId(UUID.randomUUID());
+        f.setOperation("INDEX");
+        f.setStatus(IndexingFailureStatus.EXHAUSTED);
+        f.setAttempts(5);
+        f.setErrorMessage("ES down");
+        return failureRepository.save(f);
+    }
+
+    @Test
+    void listFailures_admin_filtersByStatus() throws Exception {
+        User admin = createAdmin("sa-fail-list@example.com");
+        IndexingFailure f = exhaustedFailure();
+
+        mockMvc.perform(get("/admin/search/failures").param("status", "EXHAUSTED")
+                        .header("Authorization", bearer(accessTokenFor(admin))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(f.getId().toString()))
+                .andExpect(jsonPath("$.data[0].attempts").value(5));
+
+        mockMvc.perform(get("/admin/search/failures").param("status", "PENDING")
+                        .header("Authorization", bearer(accessTokenFor(admin))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(0)));
+    }
+
+    @Test
+    void listFailures_nonAdmin_returns403() throws Exception {
+        User user = createActiveUser("sa-fail-user@example.com", "Password1!");
+
+        mockMvc.perform(get("/admin/search/failures")
+                        .header("Authorization", bearer(accessTokenFor(user))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void retryFailure_productGone_isResolvedByRemovingTheDocument() throws Exception {
+        User admin = createAdmin("sa-fail-retry@example.com");
+        IndexingFailure f = exhaustedFailure(); // its product id doesn't exist → state-based delete
+
+        mockMvc.perform(post("/admin/search/failures/{id}/retry", f.getId())
+                        .header("Authorization", bearer(accessTokenFor(admin))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resolved").value(true));
+
+        org.junit.jupiter.api.Assertions.assertTrue(failureRepository.findById(f.getId()).isEmpty());
+    }
+
+    @Test
+    void retryFailure_unknownId_returns404() throws Exception {
+        User admin = createAdmin("sa-fail-404@example.com");
+
+        mockMvc.perform(post("/admin/search/failures/{id}/retry", UUID.randomUUID())
+                        .header("Authorization", bearer(accessTokenFor(admin))))
+                .andExpect(status().isNotFound());
     }
 }

@@ -58,6 +58,8 @@ class PromotionRuleServiceImplTest {
     private CustomerSegmentRepository segmentRepository;
     private PromotionConfigValidator configValidator;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final org.springframework.context.ApplicationEventPublisher eventPublisher =
+            org.mockito.Mockito.mock(org.springframework.context.ApplicationEventPublisher.class);
 
     private PromotionRuleServiceImpl service;
 
@@ -74,7 +76,7 @@ class PromotionRuleServiceImplTest {
         service = new PromotionRuleServiceImpl(
                 ruleRepository, companyRepository, companyAccessService,
                 productRepository, bundleRepository, segmentRepository,
-                configValidator, objectMapper);
+                configValidator, objectMapper, eventPublisher);
 
         when(companyAccessService.require(eq(COMPANY_ID), eq(OWNER_ID), any(CompanyCapability.class)))
                 .thenReturn(makeCompany());

@@ -1,5 +1,7 @@
 package backend.configurations.resources;
 
+import backend.kafka.consumers.IndexingFailureRecoverer;
+import backend.repositories.IndexingFailureRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -30,6 +32,9 @@ public class KafkaConsumerConfig {
     @Value("${app.kafka.topics.product-events.dlq}")
     private String productIndexerDlqTopic;
 
+    @Value("${app.kafka.topics.bundle-events}")
+    private String bundleTopic;
+
     @Value("${app.kafka.topics.notification-events.dlq}")
     private String notificationDlqTopic;
 
@@ -57,21 +62,30 @@ public class KafkaConsumerConfig {
         return factory;
     }
 
+    /**
+     * Search-indexing consumers: <b>batch</b> listeners whose Elasticsearch write is synchronous.
+     * A failing batch is retried as a whole; after the last attempt each record is handed to
+     * {@link IndexingFailureRecoverer}, which records it in {@code indexing_failures} for the
+     * bounded retry scheduler (or dead-letters it when it names no aggregate).
+     */
     @Bean
     public ConcurrentKafkaListenerContainerFactory<String, Object> indexerKafkaListenerContainerFactory(
             ConsumerFactory<String, Object> consumerFactory,
-            KafkaTemplate<String, Object> kafkaTemplate) {
+            KafkaTemplate<String, Object> kafkaTemplate,
+            IndexingFailureRepository indexingFailureRepository) {
 
-        DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(
+        DeadLetterPublishingRecoverer deadLetter = new DeadLetterPublishingRecoverer(
                 kafkaTemplate, (record, ex) -> new org.apache.kafka.common.TopicPartition(productIndexerDlqTopic, 0));
 
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(
-                recoverer, new FixedBackOff(RETRY_INTERVAL_MS, MAX_ATTEMPTS - 1L));
+                new IndexingFailureRecoverer(indexingFailureRepository, bundleTopic, deadLetter),
+                new FixedBackOff(RETRY_INTERVAL_MS, MAX_ATTEMPTS - 1L));
 
         ConcurrentKafkaListenerContainerFactory<String, Object> factory =
                 new ConcurrentKafkaListenerContainerFactory<>();
         factory.setConsumerFactory(consumerFactory);
         factory.setCommonErrorHandler(errorHandler);
+        factory.setBatchListener(true);
         return factory;
     }
 
