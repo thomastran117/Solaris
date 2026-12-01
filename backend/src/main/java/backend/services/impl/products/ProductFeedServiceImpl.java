@@ -165,7 +165,10 @@ public class ProductFeedServiceImpl implements ProductFeedService {
                 product.isPurchasable(),
                 product.getCreatedAt(),
                 product.getUpdatedAt(),
-                activePromotion
+                activePromotion,
+                product.isListed(),
+                product.isPreorderEnabled(),
+                product.getPreorderExpectedDate()
         );
     }
 

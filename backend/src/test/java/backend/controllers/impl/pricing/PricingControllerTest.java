@@ -159,7 +159,8 @@ class PricingControllerTest {
                 backend.models.enums.TaxSource.NONE,
                 new BigDecimal("39.98"),
                 "USD",
-                List.of()
+                List.of(),
+                List.of(backend.dtos.responses.pricing.LineAvailabilityResponse.ok(0))
         );
     }
 }

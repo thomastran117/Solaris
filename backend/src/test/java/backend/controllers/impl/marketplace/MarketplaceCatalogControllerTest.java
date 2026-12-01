@@ -126,7 +126,7 @@ class MarketplaceCatalogControllerTest {
     void searchCatalog_returnsPagedResultsAndPassesFilters() throws Exception {
         when(productService.searchMarketplaceCatalog(
                 MARKETPLACE_ID, "desk", "Office", "Acme", new BigDecimal("10.00"), new BigDecimal("50.00"),
-                true, VENDOR_ID, 1, 10, "createdAt", "asc"))
+                true, VENDOR_ID, 1, 10, "createdAt", "asc", null))
                 .thenReturn(new CatalogSearchResponse(
                         new PageImpl<>(List.of(product()), PageRequest.of(1, 10), 1),
                         null
@@ -152,7 +152,7 @@ class MarketplaceCatalogControllerTest {
     void searchCatalog_passesDefaultPagingAndSortParameters() throws Exception {
         when(productService.searchMarketplaceCatalog(
                 MARKETPLACE_ID, null, null, null, null, null,
-                null, null, 0, 20, "relevance", "desc"))
+                null, null, 0, 20, "relevance", "desc", null))
                 .thenReturn(new CatalogSearchResponse(new PageImpl<>(List.of()), null));
 
         mockMvc.perform(get("/marketplaces/" + MARKETPLACE_ID + "/catalog/products"))
@@ -160,14 +160,14 @@ class MarketplaceCatalogControllerTest {
 
         verify(productService).searchMarketplaceCatalog(
                 MARKETPLACE_ID, null, null, null, null, null,
-                null, null, 0, 20, "relevance", "desc");
+                null, null, 0, 20, "relevance", "desc", null);
     }
 
     @Test
     void searchCatalog_passesDirectionWithoutStandaloneMethodValidation() throws Exception {
         when(productService.searchMarketplaceCatalog(
                 MARKETPLACE_ID, null, null, null, null, null,
-                null, null, 0, 20, "relevance", "sideways"))
+                null, null, 0, 20, "relevance", "sideways", null))
                 .thenReturn(new CatalogSearchResponse(new PageImpl<>(List.of()), null));
 
         mockMvc.perform(get("/marketplaces/" + MARKETPLACE_ID + "/catalog/products")
@@ -176,7 +176,7 @@ class MarketplaceCatalogControllerTest {
 
         verify(productService).searchMarketplaceCatalog(
                 MARKETPLACE_ID, null, null, null, null, null,
-                null, null, 0, 20, "relevance", "sideways");
+                null, null, 0, 20, "relevance", "sideways", null);
     }
 
     @Test
@@ -330,6 +330,9 @@ class MarketplaceCatalogControllerTest {
                 true,
                 Instant.parse("2026-05-19T00:00:00Z"),
                 Instant.parse("2026-05-19T00:00:00Z"),
+                null,
+                true,
+                false,
                 null
         );
     }

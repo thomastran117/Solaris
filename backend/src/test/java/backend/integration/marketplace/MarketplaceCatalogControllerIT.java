@@ -513,6 +513,89 @@ class MarketplaceCatalogControllerIT extends AbstractSearchKafkaIT {
     }
 
     @Test
+    void searchCatalog_unknownLettersOnlySort_returns400InsteadOfFallingBackToRelevance() throws Exception {
+        mockMvc.perform(get("/marketplaces/" + UUID.randomUUID() + "/catalog/products")
+                        .param("sort", "popularity"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test
+    void searchCatalog_negativePrice_returns400() throws Exception {
+        mockMvc.perform(get("/marketplaces/" + UUID.randomUUID() + "/catalog/products")
+                        .param("minPrice", "-1"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void searchCatalog_nonNumericPrice_returns400() throws Exception {
+        mockMvc.perform(get("/marketplaces/" + UUID.randomUUID() + "/catalog/products")
+                        .param("maxPrice", "NaN-ish"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_PARAM"));
+    }
+
+    @Test
+    void searchCatalog_minPriceAboveMaxPrice_returns400() throws Exception {
+        mockMvc.perform(get("/marketplaces/" + UUID.randomUUID() + "/catalog/products")
+                        .param("minPrice", "50").param("maxPrice", "10"))
+                .andExpect(status().isBadRequest());
+    }
+
+    /** #94: inStock=true keeps only products that can be bought now (indexed inStock flag). */
+    @Test
+    void searchCatalog_inStockFilter_excludesSoldOutProducts() throws Exception {
+        Company[] seeded = seedMarketplaceWithVendor("mkt-instock-owner@example.com");
+        Product available = createProduct(seeded[1], "Probe Mug Available", new BigDecimal("8.00"),
+                ProductStatus.ACTIVE, seeded[0].getId(), true, false);
+        Product soldOut = createProduct(seeded[1], "Probe Mug Sold Out", new BigDecimal("8.00"),
+                ProductStatus.ACTIVE, seeded[0].getId(), true, false);
+        jdbcTemplate.update("UPDATE products SET stock = 5 WHERE id = ?", available.getId());
+        jdbcTemplate.update("UPDATE products SET stock = 0 WHERE id = ?", soldOut.getId());
+        reindexAndAwait(seeded[1], available, soldOut);
+
+        mockMvc.perform(get("/marketplaces/" + seeded[0].getId() + "/catalog/products")
+                        .param("q", "mug").param("inStock", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(available.getId().toString()));
+        mockMvc.perform(get("/marketplaces/" + seeded[0].getId() + "/catalog/products").param("q", "mug"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(2));
+    }
+
+    // ── GET /marketplaces/{marketplaceId}/catalog/products/{productId}/similar ─
+
+    @Test
+    void similar_onlyRecommendsListingsVisibleOnTheSameMarketplace() throws Exception {
+        Company[] seeded = seedMarketplaceWithVendor("mkt-similar-owner@example.com");
+        Company marketplace = seeded[0];
+        Company vendor = seeded[1];
+        Product source = createProduct(vendor, "Similar Source", BigDecimal.TEN,
+                ProductStatus.ACTIVE, marketplace.getId(), true, false);
+        // With no relationships, similarity rows or indexed candidates the vendor's featured
+        // products are the fallback pool — the marketplace filter must still apply to it.
+        Product sameMarketplace = createProduct(vendor, "Similar Here", BigDecimal.TEN,
+                ProductStatus.ACTIVE, marketplace.getId(), true, true);
+        createProduct(vendor, "Similar Elsewhere", BigDecimal.TEN,
+                ProductStatus.ACTIVE, UUID.randomUUID(), true, true);
+        Product hidden = createProduct(vendor, "Similar Hidden", BigDecimal.TEN,
+                ProductStatus.ACTIVE, marketplace.getId(), true, true);
+        jdbcTemplate.update("UPDATE products SET listed = false WHERE id = ?", hidden.getId());
+
+        mockMvc.perform(get("/marketplaces/" + marketplace.getId() + "/catalog/products/" + source.getId() + "/similar"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(sameMarketplace.getId().toString()));
+    }
+
+    @Test
+    void similar_unknownProduct_returns404() throws Exception {
+        mockMvc.perform(get("/marketplaces/" + UUID.randomUUID() + "/catalog/products/" + UUID.randomUUID() + "/similar"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
     void searchCatalog_invalidDirection_returns400() throws Exception {
         mockMvc.perform(get("/marketplaces/" + UUID.randomUUID() + "/catalog/products")
                         .param("direction", "sideways"))
@@ -575,7 +658,9 @@ class MarketplaceCatalogControllerIT extends AbstractSearchKafkaIT {
                 .andExpect(jsonPath("$.data.marketplaceId").value(marketplace.getId().toString()))
                 .andExpect(jsonPath("$.data.name").value("Marketplace Widget"))
                 .andExpect(jsonPath("$.data.status").value("ACTIVE"))
-                .andExpect(jsonPath("$.data.vendorId").value(nullValue()));
+                .andExpect(jsonPath("$.data.vendorId").value(nullValue()))
+                .andExpect(jsonPath("$.data.listed").value(true))
+                .andExpect(jsonPath("$.data.preorderEnabled").value(false));
     }
 
     @Test

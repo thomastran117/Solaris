@@ -84,15 +84,36 @@ public interface ProductService {
     void removeProductRelationship(UUID companyId, UUID productId, UUID targetProductId, ProductRelationshipType type, UUID ownerId);
     List<SimilarProductResponse> getSimilarProducts(UUID companyId, UUID productId, int limit);
 
+    /**
+     * Recommendations for a public marketplace product page: the vendor's similar products,
+     * restricted to listings publicly browsable on {@code marketplaceId}. 404 when the source
+     * product is not an ACTIVE listing of that marketplace.
+     */
+    List<SimilarProductResponse> getMarketplaceSimilarProducts(UUID marketplaceId, UUID productId, int limit);
+
     // -------------------------------------------------------------------------
     // Marketplace catalog
     // -------------------------------------------------------------------------
 
-    /** Cross-vendor product search for a marketplace storefront. Only returns ACTIVE + marketplaceListed=true products. */
+    /**
+     * Cross-vendor product search for a marketplace storefront. Only returns ACTIVE +
+     * marketplaceListed=true products of APPROVED vendors.
+     *
+     * @param inStock when true, only products that can be bought now (see ProductDocument#inStock)
+     * @throws backend.exceptions.http.BadRequestException when minPrice exceeds maxPrice
+     */
     CatalogSearchResponse searchMarketplaceCatalog(
             UUID marketplaceId, String q, String category, String brand,
             BigDecimal minPrice, BigDecimal maxPrice, Boolean featured, UUID vendorId,
-            int page, int size, String sort, String direction);
+            int page, int size, String sort, String direction, Boolean inStock);
+
+    default CatalogSearchResponse searchMarketplaceCatalog(
+            UUID marketplaceId, String q, String category, String brand,
+            BigDecimal minPrice, BigDecimal maxPrice, Boolean featured, UUID vendorId,
+            int page, int size, String sort, String direction) {
+        return searchMarketplaceCatalog(marketplaceId, q, category, brand, minPrice, maxPrice,
+                featured, vendorId, page, size, sort, direction, null);
+    }
 
     /**
      * Single-company storefront search. Same ES query shape as
@@ -102,7 +123,15 @@ public interface ProductService {
     CatalogSearchResponse searchCompanyCatalog(
             UUID companyId, String q, String category, String brand,
             BigDecimal minPrice, BigDecimal maxPrice,
-            int page, int size, String sort, String direction);
+            int page, int size, String sort, String direction, Boolean inStock);
+
+    default CatalogSearchResponse searchCompanyCatalog(
+            UUID companyId, String q, String category, String brand,
+            BigDecimal minPrice, BigDecimal maxPrice,
+            int page, int size, String sort, String direction) {
+        return searchCompanyCatalog(companyId, q, category, brand, minPrice, maxPrice,
+                page, size, sort, direction, null);
+    }
 
     /** Returns a single marketplace product detail including vendor information. */
     MarketplaceCatalogProductResponse getMarketplaceProduct(UUID marketplaceId, UUID productId);
