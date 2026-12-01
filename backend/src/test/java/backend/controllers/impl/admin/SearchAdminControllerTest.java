@@ -1,8 +1,9 @@
 package backend.controllers.impl.admin;
 
 import backend.configurations.application.GlobalExceptionHandler;
-import backend.kafka.workers.IndexVersionManager;
-import backend.kafka.workers.ProductIndexingService;
+import backend.dtos.responses.search.ReindexJobResponse;
+import backend.exceptions.http.ConflictException;
+import backend.services.intf.search.SearchReindexService;
 import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.search.IndexingFailureResponse;
 import backend.dtos.responses.search.IndexingRetryResponse;
@@ -28,22 +29,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class SearchAdminControllerTest {
 
-    private IndexVersionManager indexVersionManager;
-    private ProductIndexingService productIndexingService;
+    private SearchReindexService searchReindexService;
     private RateLimitService rateLimitService;
     private SearchIndexAdminService searchIndexAdminService;
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
-        indexVersionManager   = mock(IndexVersionManager.class);
-        productIndexingService = mock(ProductIndexingService.class);
+        searchReindexService  = mock(SearchReindexService.class);
         rateLimitService       = mock(RateLimitService.class);
         searchIndexAdminService = mock(SearchIndexAdminService.class);
 
         mockMvc = MockMvcBuilders.standaloneSetup(
-                        new SearchAdminController(indexVersionManager, productIndexingService, rateLimitService,
-                                searchIndexAdminService))
+                        new SearchAdminController(searchReindexService, rateLimitService, searchIndexAdminService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .defaultRequest(get("/").accept(MediaType.APPLICATION_JSON))
                 .build();
@@ -52,46 +50,49 @@ class SearchAdminControllerTest {
     // ─── POST /admin/search/reindex ───────────────────────────────────────────
 
     @Test
-    void reindex_returns200WithMessage() throws Exception {
+    void reindex_startsJob_returns202WithJob() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        when(searchReindexService.start()).thenReturn(new ReindexJobResponse(jobId, ReindexJobResponse.RUNNING,
+                "ROLLOVER", Instant.now(), null, java.util.Map.of(), 0, null));
+
         mockMvc.perform(post("/admin/search/reindex"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.jobId").value(jobId.toString()))
+                .andExpect(jsonPath("$.status").value("RUNNING"));
+
+        verify(rateLimitService).enforce("admin:reindex", "global", 1, 3600);
+    }
+
+    @Test
+    void reindex_alreadyRunning_returns409() throws Exception {
+        when(searchReindexService.start()).thenThrow(new ConflictException("A search reindex is already running"));
+
+        mockMvc.perform(post("/admin/search/reindex"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void reindex_unexpectedFailure_returns500() throws Exception {
+        when(searchReindexService.start()).thenThrow(new RuntimeException("redis down"));
+
+        mockMvc.perform(post("/admin/search/reindex"))
+                .andExpect(status().isInternalServerError());
+    }
+
+    @Test
+    void reindexStatus_returnsJob_or404() throws Exception {
+        UUID jobId = UUID.randomUUID();
+        when(searchReindexService.status(jobId)).thenReturn(new ReindexJobResponse(jobId, ReindexJobResponse.COMPLETED,
+                "ROLLOVER", Instant.now(), Instant.now(), java.util.Map.of("products", 3), 1, null));
+        when(searchReindexService.status(org.mockito.ArgumentMatchers.argThat(id -> !jobId.equals(id))))
+                .thenThrow(new ResourceNotFoundException("nope"));
+
+        mockMvc.perform(get("/admin/search/reindex/{id}", jobId))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.message").isNotEmpty());
-    }
-
-    @Test
-    void reindex_callsRolloverBeforeReindexAll() throws Exception {
-        mockMvc.perform(post("/admin/search/reindex"));
-
-        verify(indexVersionManager).rolloverIndex("products");
-        verify(productIndexingService).reindexAll();
-    }
-
-    @Test
-    void reindex_rolloverCalledWithProductsIndex() throws Exception {
-        mockMvc.perform(post("/admin/search/reindex"));
-
-        verify(indexVersionManager, times(1)).rolloverIndex("products");
-        verifyNoMoreInteractions(indexVersionManager);
-    }
-
-    @Test
-    void reindex_rolloverFails_returns500() throws Exception {
-        doThrow(new RuntimeException("ES unreachable"))
-                .when(indexVersionManager).rolloverIndex(anyString());
-
-        mockMvc.perform(post("/admin/search/reindex"))
-                .andExpect(status().isInternalServerError());
-
-        verifyNoInteractions(productIndexingService);
-    }
-
-    @Test
-    void reindex_reindexAllFails_returns500() throws Exception {
-        doThrow(new RuntimeException("reindex failed"))
-                .when(productIndexingService).reindexAll();
-
-        mockMvc.perform(post("/admin/search/reindex"))
-                .andExpect(status().isInternalServerError());
+                .andExpect(jsonPath("$.documents.products").value(3))
+                .andExpect(jsonPath("$.replayed").value(1));
+        mockMvc.perform(get("/admin/search/reindex/{id}", UUID.randomUUID()))
+                .andExpect(status().isNotFound());
     }
 
     // ─── GET /admin/search/failures ───────────────────────────────────────────

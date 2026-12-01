@@ -231,6 +231,25 @@ Any other value that passes the `^[a-zA-Z.]+$` format check is treated as `relev
 
 The company product listing, `GET /companies/{companyId}/products`, defaults to `sort=createdAt`. It reads PostgreSQL directly unless a free-text `q` is supplied, so products are visible immediately after they are written.
 
+### Catalog Visibility
+
+Public catalog results are tenant-scoped and re-checked against PostgreSQL before they are returned, so a document that went stale in Elasticsearch is never served:
+
+| Endpoint | Returns only |
+| -------- | ------------ |
+| `GET /marketplaces/{marketplaceId}/catalog/products` | `ACTIVE`, marketplace-listed products of that marketplace whose vendor is `APPROVED` (first-party listings without a vendor record are always included) |
+| `GET /companies/{companyId}/catalog/search` | `ACTIVE`, `listed` products of that company, including the PostgreSQL fallback |
+
+### Search Index Administration
+
+| Endpoint | Access | Behaviour |
+| -------- | ------ | --------- |
+| `POST /admin/search/reindex` | `ADMIN`; 1 per hour globally | Starts a background rebuild of the product and bundle indexes from PostgreSQL into new versioned indexes, swapped in atomically. Returns `202` with `{jobId, status, mode, …}`; `409` while another job runs. |
+| `GET /admin/search/reindex/{jobId}` | `ADMIN` | Job status: `RUNNING`, `COMPLETED` or `FAILED`, documents written per index, aggregates replayed after the swap, and the error on failure. Kept for 24 hours. |
+| `GET /admin/search/failures?status=` | `ADMIN` | Paged `indexing_failures` rows (`PENDING` or `EXHAUSTED`), newest first. |
+| `POST /admin/search/failures/{id}/retry` | `ADMIN`; 60 per minute | Re-drives one failure; `resolved=false` puts it back in automatic retries. |
+| `POST /companies/{companyId}/products/reindex` | `MANAGE_PRODUCTS`; 1 per 10 minutes per company | Re-queues the company's products and bundles and removes its orphaned documents. Returns `202`. |
+
 Authenticated order list:
 
 ```bash

@@ -1530,6 +1530,25 @@ class ProductServiceImplTest {
         verify(productRepository).save(product);
     }
 
+    @Test
+    void isMarketplaceVisible_requiresActiveListedAndApprovedVendor() {
+        Product p = makeProduct();
+        p.setMarketplaceListed(true);
+        assertTrue(ProductServiceImpl.isMarketplaceVisible(p, null), "first-party listing is visible");
+
+        backend.models.core.MarketplaceVendor vendor = new backend.models.core.MarketplaceVendor();
+        vendor.setStatus(backend.models.enums.VendorStatus.APPROVED);
+        assertTrue(ProductServiceImpl.isMarketplaceVisible(p, vendor));
+        vendor.setStatus(backend.models.enums.VendorStatus.SUSPENDED);
+        assertFalse(ProductServiceImpl.isMarketplaceVisible(p, vendor), "suspended vendor is hidden");
+
+        p.setMarketplaceListed(false);
+        assertFalse(ProductServiceImpl.isMarketplaceVisible(p, null), "unlisted from marketplace");
+        p.setMarketplaceListed(true);
+        p.setStatus(ProductStatus.DRAFT);
+        assertFalse(ProductServiceImpl.isMarketplaceVisible(p, null), "not active");
+    }
+
     private Product makeProduct() {
         Company company = new Company();
         company.setId(COMPANY_ID);
@@ -1732,6 +1751,7 @@ class ProductServiceImplTest {
 
         Product product = makeProduct();
         product.setMarketplaceId(MARKETPLACE_ID);
+        product.setMarketplaceListed(true);
         when(productRepository.findAllByIdInAndMarketplaceId(any(), eq(MARKETPLACE_ID)))
                 .thenReturn(List.of(product));
         when(marketplaceVendorRepository.findByMarketplaceIdAndVendorCompanyIdIn(eq(MARKETPLACE_ID), any()))
@@ -1850,7 +1870,7 @@ class ProductServiceImplTest {
                         any(org.springframework.data.elasticsearch.core.query.Query.class), (Class) any());
 
         Product product = makeProduct();
-        when(productRepository.findAllByCompanyIdAndStatus(eq(COMPANY_ID), eq(ProductStatus.ACTIVE), any(Pageable.class)))
+        when(productRepository.findAllByCompanyIdAndStatusAndListed(eq(COMPANY_ID), eq(ProductStatus.ACTIVE), eq(true), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(product)));
 
         var result = service.searchCompanyCatalog(COMPANY_ID, null, null, null,
@@ -2644,6 +2664,7 @@ class ProductServiceImplTest {
 
         Product product = makeProduct();
         product.setMarketplaceId(MARKETPLACE_ID);
+        product.setMarketplaceListed(true);
         when(productRepository.findAllByIdInAndMarketplaceId(any(), eq(MARKETPLACE_ID)))
                 .thenReturn(List.of(product));
         when(marketplaceVendorRepository.findByMarketplaceIdAndVendorCompanyIdIn(eq(MARKETPLACE_ID), any()))

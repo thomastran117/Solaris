@@ -76,6 +76,8 @@ public class ProductIndexingService implements ApplicationRunner {
     /** Smallest UUID — the keyset cursor's starting point. */
     private static final UUID FIRST_ID = new UUID(0L, 0L);
     private static final int ID_PAGE_SIZE = 500;
+    public static final String PRODUCTS_ALIAS = "products";
+    public static final String BUNDLES_ALIAS = "bundles";
     /** How long a bulk enqueue waits for queue space before recording the task as a failure. */
     static final long ENQUEUE_TIMEOUT_SECONDS = 30;
 
@@ -164,52 +166,106 @@ public class ProductIndexingService implements ApplicationRunner {
     public void syncProducts(Collection<UUID> productIds) {
         Set<UUID> ids = new LinkedHashSet<>(productIds);
         if (ids.isEmpty()) return;
-        List<ProductDocument> docs = readOnlyTx.execute(status ->
-                productRepository.findAllByIdInWithCompany(ids).stream()
-                        .map(p -> toProductDocument(p, p.getCompany().getId()))
-                        .toList());
+        List<ProductDocument> docs = buildProductDocuments(ids);
         Set<UUID> missing = new LinkedHashSet<>(ids);
-        if (docs != null) {
-            docs.forEach(d -> missing.remove(d.getId()));
-            if (!docs.isEmpty()) productSearchRepository.saveAll(docs);
+        docs.forEach(d -> missing.remove(d.getId()));
+        if (!docs.isEmpty()) {
+            productSearchRepository.saveAll(docs);
+            indexVersionManager.mirrorSave(PRODUCTS_ALIAS, docs);
         }
-        if (!missing.isEmpty()) productSearchRepository.deleteAllById(missing);
+        if (!missing.isEmpty()) {
+            productSearchRepository.deleteAllById(missing);
+            indexVersionManager.mirrorDelete(PRODUCTS_ALIAS, missing);
+        }
     }
 
     public void deleteProducts(Collection<UUID> productIds) {
         if (productIds.isEmpty()) return;
-        productSearchRepository.deleteAllById(new LinkedHashSet<>(productIds));
+        Set<UUID> ids = new LinkedHashSet<>(productIds);
+        productSearchRepository.deleteAllById(ids);
+        indexVersionManager.mirrorDelete(PRODUCTS_ALIAS, ids);
+    }
+
+    /** Builds the documents of the given products from PostgreSQL (missing ids are skipped). */
+    public List<ProductDocument> buildProductDocuments(Collection<UUID> productIds) {
+        if (productIds.isEmpty()) return List.of();
+        List<ProductDocument> docs = readOnlyTx.execute(status ->
+                productRepository.findAllByIdInWithCompany(productIds).stream()
+                        .map(p -> toProductDocument(p, p.getCompany().getId()))
+                        .toList());
+        return docs != null ? docs : List.of();
+    }
+
+    /** Builds the documents of the given bundles from PostgreSQL (missing ids are skipped). */
+    public List<BundleDocument> buildBundleDocuments(Collection<UUID> bundleIds) {
+        if (bundleIds.isEmpty()) return List.of();
+        List<BundleDocument> docs = readOnlyTx.execute(status ->
+                bundleRepository.findAllById(bundleIds).stream().map(this::toBundleDocument).toList());
+        return docs != null ? docs : List.of();
+    }
+
+    /** Walks every product id in pages of {@link #ID_PAGE_SIZE}. */
+    public void forEachProductIdPage(Consumer<List<UUID>> pageConsumer) {
+        forEachIdPage(productRepository::findIdsAfter, pageConsumer);
+    }
+
+    /** Walks every bundle id in pages of {@link #ID_PAGE_SIZE}. */
+    public void forEachBundleIdPage(Consumer<List<UUID>> pageConsumer) {
+        forEachIdPage(bundleRepository::findIdsAfter, pageConsumer);
     }
 
     /** Bundle counterpart of {@link #syncProducts}. */
     public void syncBundles(Collection<UUID> bundleIds) {
         Set<UUID> ids = new LinkedHashSet<>(bundleIds);
         if (ids.isEmpty()) return;
-        List<BundleDocument> docs = readOnlyTx.execute(status ->
-                bundleRepository.findAllById(ids).stream().map(this::toBundleDocument).toList());
+        List<BundleDocument> docs = buildBundleDocuments(ids);
         Set<UUID> missing = new LinkedHashSet<>(ids);
-        if (docs != null) {
-            docs.forEach(d -> missing.remove(d.getId()));
-            if (!docs.isEmpty()) bundleSearchRepository.saveAll(docs);
+        docs.forEach(d -> missing.remove(d.getId()));
+        if (!docs.isEmpty()) {
+            bundleSearchRepository.saveAll(docs);
+            indexVersionManager.mirrorSave(BUNDLES_ALIAS, docs);
         }
-        if (!missing.isEmpty()) bundleSearchRepository.deleteAllById(missing);
+        if (!missing.isEmpty()) {
+            bundleSearchRepository.deleteAllById(missing);
+            indexVersionManager.mirrorDelete(BUNDLES_ALIAS, missing);
+        }
     }
 
     public void deleteBundles(Collection<UUID> bundleIds) {
         if (bundleIds.isEmpty()) return;
-        bundleSearchRepository.deleteAllById(new LinkedHashSet<>(bundleIds));
+        Set<UUID> ids = new LinkedHashSet<>(bundleIds);
+        bundleSearchRepository.deleteAllById(ids);
+        indexVersionManager.mirrorDelete(BUNDLES_ALIAS, ids);
     }
 
     // -------------------------------------------------------------------------
     // Bulk reindex — pages ids into the worker queue
     // -------------------------------------------------------------------------
 
+    /**
+     * Re-indexes every product and bundle of one company, and removes the company's orphaned
+     * product documents (indexed, but the row no longer exists). Orphans are re-submitted as
+     * IndexProduct tasks: the state-based sync deletes a document whose row is gone.
+     */
     public void reindexCompany(UUID companyId) {
+        Set<UUID> queued = new java.util.HashSet<>();
         int products = enqueueAll((after, page) -> productRepository.findIdsByCompanyAfter(companyId, after, page),
-                id -> submit(new IndexingTask.IndexProduct(id)));
+                id -> { queued.add(id); submit(new IndexingTask.IndexProduct(id)); });
+        int orphans = 0;
+        try (java.util.stream.Stream<ProductDocument> indexed = productSearchRepository.streamByCompanyId(companyId)) {
+            for (UUID id : (Iterable<UUID>) indexed.map(ProductDocument::getId)::iterator) {
+                if (queued.add(id)) {
+                    submit(new IndexingTask.IndexProduct(id));
+                    orphans++;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[SEARCH INDEX] Orphan scan for company {} skipped: {}", companyId, e.getMessage());
+        }
         int bundles = enqueueAll((after, page) -> bundleRepository.findIdsByCompanyAfter(companyId, after, page),
                 id -> submit(new IndexingTask.IndexBundle(id)));
-        log.info("[SEARCH INDEX] Reindex queued for company {}: {} product(s), {} bundle(s)", companyId, products, bundles);
+        log.info("[SEARCH INDEX] Reindex queued for company {}: {} product(s), {} orphan(s), {} bundle(s)",
+                companyId, products, orphans, bundles);
     }
 
     public void reindexAll() {
@@ -228,14 +284,21 @@ public class ProductIndexingService implements ApplicationRunner {
 
     /** Walks an id keyset in pages of {@link #ID_PAGE_SIZE}, handing each id to {@code sink}. */
     private int enqueueAll(BiFunction<UUID, PageRequest, List<UUID>> pageFetcher, Consumer<UUID> sink) {
+        int[] total = {0};
+        forEachIdPage(pageFetcher, page -> {
+            page.forEach(sink);
+            total[0] += page.size();
+        });
+        return total[0];
+    }
+
+    private void forEachIdPage(BiFunction<UUID, PageRequest, List<UUID>> pageFetcher, Consumer<List<UUID>> pageConsumer) {
         UUID after = FIRST_ID;
-        int total = 0;
         while (true) {
             List<UUID> page = pageFetcher.apply(after, PageRequest.ofSize(ID_PAGE_SIZE));
-            if (page == null || page.isEmpty()) return total;
-            page.forEach(sink);
-            total += page.size();
-            if (page.size() < ID_PAGE_SIZE) return total;
+            if (page == null || page.isEmpty()) return;
+            pageConsumer.accept(page);
+            if (page.size() < ID_PAGE_SIZE) return;
             after = page.get(page.size() - 1);
         }
     }

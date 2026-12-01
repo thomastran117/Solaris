@@ -41,6 +41,13 @@ public interface SearchIndexOutboxRepository extends JpaRepository<SearchIndexOu
     long countByPublishedAtIsNull();
 
     /**
+     * Distinct aggregates that changed at or after {@code since} — the replay set after an index
+     * rollover, covering writes this instance didn't mirror (other instances, failed mirrors).
+     */
+    @Query("SELECT DISTINCT o.aggregateId FROM SearchIndexOutbox o WHERE o.aggregateType = :type AND o.createdAt >= :since")
+    List<UUID> findAggregateIdsChangedSince(@Param("type") String aggregateType, @Param("since") Instant since);
+
+    /**
      * Set-based enqueue of a REFRESH row for every product a company owns — used when a
      * company-wide derived field changes (vendor status, promotion rules) without loading the
      * products into memory.

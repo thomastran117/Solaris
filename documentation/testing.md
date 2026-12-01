@@ -63,7 +63,8 @@ Between them these classes cover three kinds of path: write-to-index, search rea
 | `ProductIT` | 1 | Product update/delete to Elasticsearch through the outbox and Kafka; a variant stock change converging `inStock`; bulk reindex; `product_similarity` rows written by `ProductSimilarityConsumer` |
 | `BundleIT` | 2 | Bundle create/delete to Elasticsearch through Kafka |
 | `ImportIT` | 3 | `ImportJobConsumer` reads the queued job and upserts `products`; an unreadable CSV lands the job in `FAILED` |
-| `MarketplaceCatalogControllerIT` | 3 | Catalog search read path; default relevance ordering with merchandising pins; every `sort` option and `createdAt`/`stock` ordering |
+| `MarketplaceCatalogControllerIT` | 3 | Catalog search read path; default relevance ordering with merchandising pins; every `sort` option and `createdAt`/`stock` ordering; no listing leaks between two marketplaces; suspended vendors hidden |
+| `SearchIndexRolloverIT` | 3 | Admin reindex with versioning enabled: rebuild from PostgreSQL into `products_v2`, alias swap, stale document dropped. Replaces the shared concrete indices with the alias layout per test and restores them afterwards |
 | `SearchSuggestionIT` | 4 | Marketplace and company autocomplete read path |
 | `CompanyCatalogSearchIT` | 5 | Plain (non-marketplace) product indexed incrementally through Kafka and found by company catalog search; unqueried product listing reads PostgreSQL |
 | `CompanyWebhookIT` | 5 | `OutboundWebhookConsumer` records a `webhook_delivery_logs` row |
@@ -72,6 +73,9 @@ The `fullinfra` profile uses the production Kafka serializer configuration uncha
 search-outbox relay with a 200 ms interval. The default `integration-test` profile disables the relay,
 so `search_index_outbox` rows stay pending there; `SearchIndexOutboxIT` (shard 8) relies on that to
 assert transactional writes, the `FOR UPDATE SKIP LOCKED` claim and set-based enqueue on PostgreSQL.
+`CatalogSearchOutageIT` (shard 6) makes the mocked Elasticsearch client throw to pin the outage
+behaviour: marketplace search and filtered company search return `503`; the unfiltered company
+listing falls back to PostgreSQL with only `ACTIVE` and `listed` products.
 
 Two rules apply when adding to these classes:
 

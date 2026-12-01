@@ -18,8 +18,12 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Manages versioned Elasticsearch index aliases.
@@ -47,6 +51,9 @@ public class IndexVersionManager {
     private static final Map<String, Class<?>> DOCUMENT_TYPES = Map.of(
             "products", ProductDocument.class,
             "bundles",  BundleDocument.class);
+
+    /** alias → physical index currently being rebuilt by a rollover on this instance. */
+    private final Map<String, String> pendingIndices = new ConcurrentHashMap<>();
 
     private final ElasticsearchClient esClient;
     private final IndexVersionRepository versionRepository;
@@ -172,11 +179,16 @@ public class IndexVersionManager {
         }
     }
 
+    public boolean isEnabled() {
+        return enabled;
+    }
+
     /**
-     * Creates the next versioned index, reindexes all documents from the current index,
-     * atomically swaps the alias, then deletes the old index.
-     * Safe to call while the application is live — reads continue against the old index
-     * until the alias swap completes.
+     * Copy-based rollover for indexes that have no PostgreSQL rebuild path ({@code reviews},
+     * {@code reports}): creates the next versioned index, copies the current one with
+     * {@code _reindex}, swaps the alias and deletes the old index. Products and bundles use the
+     * rebuild flow ({@link #beginRollover}) instead, which drops stale documents and keeps writes
+     * made during the rollover.
      */
     @Transactional
     public void rolloverIndex(String alias) {
@@ -202,7 +214,6 @@ public class IndexVersionManager {
                     .source(s -> s.index(oldIndexName))
                     .dest(d -> d.index(newIndexName)));
 
-            // Atomic alias swap: remove old, add new
             esClient.indices().updateAliases(UpdateAliasesRequest.of(u -> u
                     .actions(a -> a.remove(rem -> rem.index(oldIndexName).alias(alias)))
                     .actions(a -> a.add(add -> add.index(newIndexName).alias(alias)))));
@@ -214,6 +225,111 @@ public class IndexVersionManager {
         } catch (Exception e) {
             log.error("[INDEX VERSION] Rollover failed for '{}': {}", alias, e.getMessage());
             throw new RuntimeException("Index rollover failed for alias '" + alias + "'", e);
+        }
+    }
+
+    /** A rollover in progress: documents are being rebuilt into {@code newIndex}. */
+    public record Rollover(String alias, String oldIndex, String newIndex, int newVersion) {}
+
+    /**
+     * Step 1 of a rollover: creates the next versioned index (settings + mapping, still empty) and
+     * registers it as the alias's <em>pending</em> index, so every incremental write from now on is
+     * mirrored into it ({@link #mirrorSave}/{@link #mirrorDelete}). The caller then rebuilds the
+     * documents from PostgreSQL and calls {@link #completeRollover} or {@link #abandonRollover}.
+     *
+     * <p>Unlike a copy of the old index ({@code _reindex}), rebuilding from PostgreSQL drops
+     * documents for rows that no longer exist, so stale entries never carry forward.
+     */
+    public Rollover beginRollover(String alias) {
+        if (!enabled) throw new IllegalStateException("Index versioning is disabled");
+        if (pendingIndices.containsKey(alias)) {
+            throw new IllegalStateException("A rollover of '" + alias + "' is already in progress");
+        }
+        try {
+            IndexVersion current = versionRepository.findById(alias).orElse(null);
+            int newVersion = current != null ? current.getVersion() + 1 : 2;
+            String oldIndexName = current != null ? current.getIndexName() : (alias + "_v1");
+            String newIndexName = alias + "_v" + newVersion;
+
+            esClient.indices().create(c -> c
+                    .index(newIndexName)
+                    .settings(searchIndexSettings.buildSettings()));
+            // Map before any document is written, so every field gets its declared type.
+            mapNewIndex(alias, newIndexName);
+            pendingIndices.put(alias, newIndexName);
+            log.info("[INDEX VERSION] Rollover of '{}' started: {} → {}", alias, oldIndexName, newIndexName);
+            return new Rollover(alias, oldIndexName, newIndexName, newVersion);
+        } catch (Exception e) {
+            throw new RuntimeException("Could not create the next index for alias '" + alias + "'", e);
+        }
+    }
+
+    /** Step 2: atomically points the alias at the rebuilt index, then drops the old one. */
+    @Transactional
+    public void completeRollover(Rollover rollover) {
+        try {
+            esClient.indices().refresh(r -> r.index(rollover.newIndex()));
+            esClient.indices().updateAliases(UpdateAliasesRequest.of(u -> u
+                    .actions(a -> a.remove(rem -> rem.index(rollover.oldIndex()).alias(rollover.alias())))
+                    .actions(a -> a.add(add -> add.index(rollover.newIndex()).alias(rollover.alias())))));
+            saveVersion(rollover.alias(), rollover.newVersion(), rollover.newIndex());
+        } catch (Exception e) {
+            throw new RuntimeException("Alias swap failed for '" + rollover.alias() + "'", e);
+        } finally {
+            pendingIndices.remove(rollover.alias(), rollover.newIndex());
+        }
+        try {
+            esClient.indices().delete(d -> d.index(rollover.oldIndex()));
+        } catch (Exception e) {
+            // The alias already serves the new index; a leftover old index is only wasted space.
+            log.warn("[INDEX VERSION] Could not delete old index '{}': {}", rollover.oldIndex(), e.getMessage());
+        }
+        log.info("[INDEX VERSION] Rollover complete for '{}' — now on {}", rollover.alias(), rollover.newIndex());
+    }
+
+    /** Failure path: stops mirroring and deletes the half-built index. The alias is untouched. */
+    public void abandonRollover(Rollover rollover) {
+        pendingIndices.remove(rollover.alias(), rollover.newIndex());
+        try {
+            esClient.indices().delete(d -> d.index(rollover.newIndex()));
+        } catch (Exception e) {
+            log.warn("[INDEX VERSION] Could not delete abandoned index '{}': {}", rollover.newIndex(), e.getMessage());
+        }
+        log.warn("[INDEX VERSION] Rollover of '{}' abandoned; still serving {}", rollover.alias(), rollover.oldIndex());
+    }
+
+    /** Writes documents straight into a physical index (used to rebuild a pending index). */
+    public void writeTo(String indexName, List<?> documents) {
+        if (!documents.isEmpty()) {
+            elasticsearchOperations.save(documents, IndexCoordinates.of(indexName));
+        }
+    }
+
+    /**
+     * Mirrors an incremental write into the alias's pending index, if a rollover is building one,
+     * so changes made during the rebuild are not lost when the alias swaps. Best effort: the
+     * post-swap outbox replay re-syncs anything a failed mirror missed.
+     */
+    public void mirrorSave(String alias, List<?> documents) {
+        String pending = pendingIndices.get(alias);
+        if (pending == null || documents.isEmpty()) return;
+        try {
+            elasticsearchOperations.save(documents, IndexCoordinates.of(pending));
+        } catch (Exception e) {
+            log.warn("[INDEX VERSION] Mirror write to '{}' failed (replay will repair): {}", pending, e.getMessage());
+        }
+    }
+
+    /** Delete counterpart of {@link #mirrorSave}. */
+    public void mirrorDelete(String alias, Collection<UUID> ids) {
+        String pending = pendingIndices.get(alias);
+        if (pending == null || ids.isEmpty()) return;
+        try {
+            for (UUID id : ids) {
+                elasticsearchOperations.delete(id.toString(), IndexCoordinates.of(pending));
+            }
+        } catch (Exception e) {
+            log.warn("[INDEX VERSION] Mirror delete in '{}' failed (replay will repair): {}", pending, e.getMessage());
         }
     }
 

@@ -12,7 +12,12 @@ import org.springframework.data.elasticsearch.annotations.FieldType;
 import java.math.BigDecimal;
 import java.util.UUID;
 
-@Document(indexName = "bundles")
+/**
+ * {@code createIndex = false}: IndexVersionManager owns index creation (versioned index + alias, with
+ * the custom analyzers in its settings). Letting Spring Data auto-create a plain index at startup
+ * would race it and occupy the alias name.
+ */
+@Document(indexName = "bundles", createIndex = false)
 @Getter
 @Setter
 @NoArgsConstructor

@@ -128,6 +128,8 @@ public interface ProductRepository extends JpaRepository<Product, java.util.UUID
 
     /** Paginated, status-filtered catalogue listing — used by the company catalog search's JPA fallback. */
     Page<Product> findAllByCompanyIdAndStatus(java.util.UUID companyId, ProductStatus status, Pageable pageable);
+    /** Public storefront listing: only ACTIVE + listed products are browsable. */
+    Page<Product> findAllByCompanyIdAndStatusAndListed(java.util.UUID companyId, ProductStatus status, boolean listed, Pageable pageable);
 
     /** Cheap upper-bound check so callers can short-circuit before paging through a huge result set. */
     long countByCompanyId(java.util.UUID companyId);
