@@ -388,8 +388,10 @@ class MarketplaceCatalogControllerIT extends AbstractSearchKafkaIT {
     @ParameterizedTest
     @CsvSource({
             "relevance, desc", "createdAt, asc", "createdAt, desc", "price, asc", "price, desc",
-            "stock, asc", "stock, desc", "name, asc", "name, desc", "unknownField, desc"
+            "stock, asc", "stock, desc", "name, asc", "name, desc"
     })
+    // An unknown sort value is a 400 since #94 (see
+    // searchCatalog_unknownLettersOnlySort_returns400InsteadOfFallingBackToRelevance).
     void searchCatalog_everySortOption_returns200FromElasticsearch(String sort, String direction) throws Exception {
         Company[] seeded = seedMarketplaceWithVendor(
                 "mkt-sort-" + sort.toLowerCase() + "-" + direction + "@example.com");
