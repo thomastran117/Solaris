@@ -6,10 +6,13 @@ import { XCircle } from "lucide-react";
 import { AuthCard } from "../components/auth/AuthShell";
 import { Button } from "../components/ui/Button";
 import { Spinner } from "../components/ui/Spinner";
+import { GOOGLE_OAUTH_MESSAGE } from "../hooks/useGoogleSignIn";
 
 /**
- * Google OAuth popup redirect target. Reads `id_token` from the URL fragment
- * (which never reaches the server), posts it to the opener window, and closes.
+ * Google OAuth popup redirect target. Reads `id_token` and `state` from the URL
+ * fragment (which never reaches the server), scrubs the fragment from the
+ * address bar and history, posts both to the opener window, and closes. The
+ * opener only accepts the message from the popup it opened with that state.
  */
 export default function AuthCallback() {
   const [error, setError] = useState<string | null>(null);
@@ -17,10 +20,17 @@ export default function AuthCallback() {
   useEffect(() => {
     try {
       const hash = new URLSearchParams(window.location.hash.substring(1));
+      // Never leave a bearer token in the URL, even if this window stays open.
+      window.history.replaceState(
+        null,
+        "",
+        window.location.pathname + window.location.search
+      );
       const idToken = hash.get("id_token");
-      if (idToken && window.opener) {
+      const state = hash.get("state");
+      if (idToken && state && window.opener) {
         window.opener.postMessage(
-          { type: "google_oauth_token", token: idToken },
+          { type: GOOGLE_OAUTH_MESSAGE, token: idToken, state },
           window.location.origin
         );
         window.close();

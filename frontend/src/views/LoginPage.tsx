@@ -96,7 +96,7 @@ export default function LoginPage() {
     } finally {
       setGooglePending(false);
     }
-  });
+  }, setFormError);
 
   return (
     <AuthCard

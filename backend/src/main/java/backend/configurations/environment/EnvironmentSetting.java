@@ -298,7 +298,21 @@ public class EnvironmentSetting {
             private String secret = "";
             private long accessTokenTtlSeconds = 900;
             private long refreshTokenTtlSeconds = 604800;
+            /**
+             * Window after a refresh token is consumed during which presenting it again is
+             * treated as a benign race (rejected, session kept) rather than token theft
+             * (session revoked). Covers network retries and overlapping tab refreshes.
+             */
+            private long refreshReuseGraceSeconds = 10;
             private String issuer = "shopwave-api";
+
+            public long getRefreshReuseGraceSeconds() {
+                return refreshReuseGraceSeconds;
+            }
+
+            public void setRefreshReuseGraceSeconds(long refreshReuseGraceSeconds) {
+                this.refreshReuseGraceSeconds = Math.max(0, refreshReuseGraceSeconds);
+            }
 
             public String getSecret() {
                 return secret != null ? secret : "";

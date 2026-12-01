@@ -115,6 +115,8 @@ Redis holds caches and transient coordination state. Verify the backend uses `re
 
 - Cache loss should not delete PostgreSQL business data.
 - Clearing Redis may invalidate sessions, rate-limit state, reservations, or locks, so do not treat it as a harmless cache flush on a shared environment.
+- Sessions live under `refresh:session:*`, `refresh:token:*` (hashed tokens), `refresh:spent:*`, and `refresh:user:*`; revocation markers under `auth:session:revoked:*` and `auth:user:not-before:*`. Key names never contain a raw token.
+- The release that introduced session families stores refresh tokens hashed. Refresh tokens issued before it are not found, so every user signs in once more after that deploy.
 - Investigate lock and reservation timing before changing `LOCK_TTL_SECONDS`, `ORDER_RESERVATION_TTL_SECONDS`, or `ORDER_STALE_MINUTES`.
 
 ## External Integrations
@@ -148,6 +150,12 @@ Keep `NEXT_PUBLIC_BACKEND_URL=/api` so requests go through the Next.js `/api` re
 ### Browser rejects a request
 
 Check `CORS_ALLOWED_ORIGINS` for the exact scheme, host, and port. For refresh-cookie problems, also check `COOKIE_SECURE` and `COOKIE_SAME_SITE`.
+
+A `403` with code `CSRF_REJECTED` from `/auth/refresh` or `/auth/logout` means the request lacked `X-Requested-With: XMLHttpRequest`, was marked `Sec-Fetch-Site: cross-site`, or came from an `Origin` not in `CORS_ALLOWED_ORIGINS`. Behind the Next.js rewrite the browser's `Origin` is the public frontend URL, so that URL must be listed.
+
+### Users are signed out unexpectedly
+
+A `401` from `/auth/refresh` together with the audit line `event=REFRESH_REUSE_DETECTED` means a refresh token was replayed after the grace window and its session was revoked. Overlapping refreshes from two tabs fall inside the grace window (`JWT_REFRESH_REUSE_GRACE_SECONDS`) and are not treated as reuse. Repeated reuse events for one user may indicate a stolen cookie.
 
 ### Database mapping validation fails
 

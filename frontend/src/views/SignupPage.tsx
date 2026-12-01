@@ -114,7 +114,7 @@ export default function SignupPage() {
     } finally {
       setGooglePending(false);
     }
-  });
+  }, setFormError);
 
   const signInLink = (
     <Link

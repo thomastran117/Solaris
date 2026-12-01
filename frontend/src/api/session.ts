@@ -4,6 +4,7 @@ import { clearCredentials, setCredentials } from "../stores/authSlice";
 import type { UserTier } from "../types/user";
 import { getBoundStore } from "./authBridge";
 import { envelopeData } from "./envelope";
+import { CSRF_HEADERS } from "./csrf";
 
 interface RefreshPayload {
   accessToken?: string;
@@ -33,7 +34,7 @@ export function refreshSession(): Promise<string> {
     .post(
       `${Environment.backend_url}/auth/refresh`,
       {},
-      { withCredentials: true }
+      { withCredentials: true, headers: { ...CSRF_HEADERS } }
     )
     .then((resp) => {
       const payload = envelopeData<RefreshPayload | null>(resp.data);

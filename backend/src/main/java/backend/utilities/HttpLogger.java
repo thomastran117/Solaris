@@ -4,9 +4,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.fusesource.jansi.Ansi;
 import org.fusesource.jansi.AnsiConsole;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static org.fusesource.jansi.Ansi.ansi;
@@ -76,10 +80,41 @@ public class HttpLogger {
         return a.a(ms + "ms").reset().toString();
     }
 
+    /**
+     * Query parameters whose values are credentials or one-time secrets (email and device
+     * verification links, OAuth callbacks). Matched case-insensitively on the decoded name.
+     */
+    private static final Set<String> SENSITIVE_PARAMS = Set.of(
+            "token", "code", "id_token", "access_token", "refresh_token", "state", "nonce",
+            "password", "secret", "captcha", "steptoken", "stepuptoken", "riskverificationtoken");
+
+    /** Replaces the values of {@link #SENSITIVE_PARAMS} with {@code ***}; other pairs are kept verbatim. */
+    static String redactQuery(String queryString) {
+        if (queryString == null || queryString.isEmpty()) return queryString;
+        StringBuilder out = new StringBuilder(queryString.length());
+        for (String pair : queryString.split("&", -1)) {
+            if (out.length() > 0) out.append('&');
+            int eq = pair.indexOf('=');
+            String rawName = eq >= 0 ? pair.substring(0, eq) : pair;
+            String name;
+            try {
+                name = URLDecoder.decode(rawName, StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                name = rawName;
+            }
+            if (eq >= 0 && SENSITIVE_PARAMS.contains(name.toLowerCase(Locale.ROOT))) {
+                out.append(rawName).append("=***");
+            } else {
+                out.append(pair);
+            }
+        }
+        return out.toString();
+    }
+
     private static String path(HttpServletRequest req) {
         String uri = req.getRequestURI();
 
-        String queryString = req.getQueryString();
+        String queryString = redactQuery(req.getQueryString());
         if (queryString != null && !queryString.isBlank()) {
             uri += "?" + ansi().fgBrightBlack().a(queryString).reset();
         }

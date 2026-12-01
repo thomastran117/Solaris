@@ -1,8 +1,8 @@
 package backend.controllers.impl.auth;
 
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import backend.configurations.environment.EnvironmentSetting;
@@ -13,8 +13,12 @@ import backend.services.intf.CaptchaService;
 import backend.services.intf.RateLimitService;
 import backend.services.intf.auth.AuthService;
 import backend.services.intf.auth.DeviceService;
+import backend.services.intf.auth.OAuthNonceService;
 import backend.utilities.intf.Logger;
+import backend.dtos.requests.auth.OAuthLoginRequest;
+import backend.dtos.requests.auth.OAuthNonceRequest;
 import backend.dtos.requests.auth.SignupRequest;
+import backend.dtos.responses.auth.OAuthNonceResponse;
 import backend.dtos.responses.auth.AuthResponse;
 import backend.dtos.responses.auth.DeviceVerificationRequiredResponse;
 import backend.dtos.responses.auth.TokenResponse;
@@ -26,6 +30,7 @@ import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.InternalServerErrorException;
 import backend.exceptions.http.ServiceUnavaliableException;
 import backend.exceptions.http.UnauthorizedException;
+import backend.annotations.csrf.CsrfGuarded;
 import backend.annotations.requireAuth.RequireAuth;
 import backend.security.oauth.InvalidOAuthTokenException;
 import backend.security.oauth.OAuthProviderNotConfiguredException;
@@ -62,12 +67,14 @@ public class AuthController {
     private final AuthAuditLogger audit;
     private final CaptchaService captchaService;
     private final backend.services.intf.auth.TokenService tokenService;
+    private final OAuthNonceService nonceService;
 
     public AuthController(AuthService authService,
                           DeviceService deviceService, Logger logger,
                           EnvironmentSetting env, RateLimitService rateLimitService,
                           AuthAuditLogger audit, CaptchaService captchaService,
-                          backend.services.intf.auth.TokenService tokenService) {
+                          backend.services.intf.auth.TokenService tokenService,
+                          OAuthNonceService nonceService) {
         this.authService = authService;
         this.deviceService = deviceService;
         this.logger = logger;
@@ -76,6 +83,7 @@ public class AuthController {
         this.audit = audit;
         this.captchaService = captchaService;
         this.tokenService = tokenService;
+        this.nonceService = nonceService;
     }
 
     private String clientIp() {
@@ -89,6 +97,16 @@ public class AuthController {
         return email == null ? "" : email.trim().toLowerCase();
     }
 
+    /** The cookie lives exactly as long as the refresh token it carries. */
+    private long refreshCookieMaxAge() {
+        return env.getSecurity().getJwt().getRefreshTokenTtlSeconds();
+    }
+
+    /**
+     * Path stays {@code /} because {@code proxy.ts} reads the cookie's presence on page
+     * routes. No {@code __Host-} prefix: it requires {@code Secure}, which local HTTP
+     * development turns off.
+     */
     private ResponseCookie buildRefreshCookie(String value, long maxAgeSeconds) {
         EnvironmentSetting.Security.Cookie cfg = env.getSecurity().getCookie();
         return ResponseCookie.from("refreshToken", value == null ? "" : value)
@@ -222,6 +240,7 @@ public class AuthController {
         }
     }
 
+    @CsrfGuarded
     @PostMapping("/refresh")
     public ResponseEntity<TokenResponse> refreshToken(HttpServletRequest request, HttpServletResponse response) {
         EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
@@ -238,7 +257,7 @@ public class AuthController {
 
         AuthService.RefreshResult result = authService.refresh(refreshToken);
 
-        ResponseCookie cookie = buildRefreshCookie(result.refreshToken(), 7L * 24 * 60 * 60);
+        ResponseCookie cookie = buildRefreshCookie(result.refreshToken(), refreshCookieMaxAge());
         response.addHeader("Set-Cookie", cookie.toString());
 
         audit.log(AuthAuditLogger.Event.REFRESH, null, null);
@@ -252,6 +271,7 @@ public class AuthController {
         ));
     }
 
+    @CsrfGuarded
     @PostMapping("/logout")
     public ResponseEntity<?> logout(HttpServletRequest request, HttpServletResponse response) {
         // Blacklist the current access token so it cannot be re-used within its remaining TTL.
@@ -278,80 +298,51 @@ public class AuthController {
         return ResponseEntity.ok(new MessageResponse("Logged out."));
     }
 
-    @PostMapping("/google")
-    public ResponseEntity<?> googleLogin(@RequestBody Map<String, String> body, HttpServletResponse response) {
+    /**
+     * Issues a single-use nonce for a provider sign-in. The browser passes it to the
+     * provider's authorize request; the resulting ID token must carry it.
+     */
+    @PostMapping("/oauth/nonce")
+    public ResponseEntity<OAuthNonceResponse> oauthNonce(@Valid @RequestBody OAuthNonceRequest request) {
         EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
-        rateLimitService.enforce("auth:oauth:ip", clientIp(), rl.getOauthPerIpLimit(), rl.getWindowSeconds());
-        String idTokenString = body.get("idToken");
-        if (idTokenString == null) {
-            throw new BadRequestException("Missing idToken");
-        }
+        rateLimitService.enforce("auth:oauth-nonce:ip", clientIp(), rl.getOauthPerIpLimit(), rl.getWindowSeconds());
+        OAuthNonceService.IssuedNonce issued = nonceService.issue(request.provider());
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store")
+                .body(new OAuthNonceResponse(issued.nonce(), issued.expiresInSeconds()));
+    }
 
-        try {
-            AuthService.LoginAttemptResult attempt = authService.googleAuthenicate(idTokenString);
-
-            if (attempt.deviceVerificationRequired()) {
-                return ResponseEntity.ok(DeviceVerificationRequiredResponse.standard());
-            }
-            return buildLoginResponse(attempt.loginResult(), response);
-        } catch (OAuthProviderNotConfiguredException e) {
-            throw new ServiceUnavaliableException("Google sign-in is not available on this server");
-        } catch (InvalidOAuthTokenException e) {
-            throw new UnauthorizedException("Invalid or expired Google token");
-        } catch (AppHttpException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new InternalServerErrorException();
-        }
+    @PostMapping("/google")
+    public ResponseEntity<?> googleLogin(@Valid @RequestBody OAuthLoginRequest body, HttpServletResponse response) {
+        return oauthLogin("Google", () -> authService.googleAuthenicate(body.idToken()), response);
     }
 
     @PostMapping("/apple")
-    public ResponseEntity<?> appleLogin(@RequestBody Map<String, String> body, HttpServletResponse response) {
-        EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
-        rateLimitService.enforce("auth:oauth:ip", clientIp(), rl.getOauthPerIpLimit(), rl.getWindowSeconds());
-        String idTokenString = body.get("idToken");
-        if (idTokenString == null) {
-            throw new BadRequestException("Missing idToken");
-        }
-
-        try {
-            AuthService.LoginAttemptResult attempt = authService.appleAuthenticate(idTokenString);
-
-            if (attempt.deviceVerificationRequired()) {
-                return ResponseEntity.ok(DeviceVerificationRequiredResponse.standard());
-            }
-            return buildLoginResponse(attempt.loginResult(), response);
-        } catch (OAuthProviderNotConfiguredException e) {
-            throw new ServiceUnavaliableException("Apple sign-in is not available on this server");
-        } catch (InvalidOAuthTokenException e) {
-            throw new UnauthorizedException("Invalid or expired Apple token");
-        } catch (AppHttpException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new InternalServerErrorException();
-        }
+    public ResponseEntity<?> appleLogin(@Valid @RequestBody OAuthLoginRequest body, HttpServletResponse response) {
+        return oauthLogin("Apple", () -> authService.appleAuthenticate(body.idToken()), response);
     }
 
     @PostMapping("/microsoft")
-    public ResponseEntity<?> microsoftLogin(@RequestBody Map<String, String> body, HttpServletResponse response) {
+    public ResponseEntity<?> microsoftLogin(@Valid @RequestBody OAuthLoginRequest body, HttpServletResponse response) {
+        return oauthLogin("Microsoft", () -> authService.microsoftAuthenticate(body.idToken()), response);
+    }
+
+    private ResponseEntity<?> oauthLogin(String providerLabel,
+                                         Supplier<AuthService.LoginAttemptResult> signIn,
+                                         HttpServletResponse response) {
         EnvironmentSetting.Security.RateLimits rl = env.getSecurity().getRateLimits();
         rateLimitService.enforce("auth:oauth:ip", clientIp(), rl.getOauthPerIpLimit(), rl.getWindowSeconds());
-        String idTokenString = body.get("idToken");
-        if (idTokenString == null) {
-            throw new BadRequestException("Missing idToken");
-        }
-
         try {
-            AuthService.LoginAttemptResult attempt = authService.microsoftAuthenticate(idTokenString);
+            AuthService.LoginAttemptResult attempt = signIn.get();
 
             if (attempt.deviceVerificationRequired()) {
                 return ResponseEntity.ok(DeviceVerificationRequiredResponse.standard());
             }
             return buildLoginResponse(attempt.loginResult(), response);
         } catch (OAuthProviderNotConfiguredException e) {
-            throw new ServiceUnavaliableException("Microsoft sign-in is not available on this server");
+            throw new ServiceUnavaliableException(providerLabel + " sign-in is not available on this server");
         } catch (InvalidOAuthTokenException e) {
-            throw new UnauthorizedException("Invalid or expired Microsoft token");
+            throw new UnauthorizedException("Invalid or expired " + providerLabel + " token");
         } catch (AppHttpException e) {
             throw e;
         } catch (Exception e) {
@@ -374,7 +365,7 @@ public class AuthController {
     }
 
     private ResponseEntity<?> buildLoginResponse(AuthService.LoginResult result, HttpServletResponse response) {
-        ResponseCookie cookie = buildRefreshCookie(result.refreshToken(), 7L * 24 * 60 * 60);
+        ResponseCookie cookie = buildRefreshCookie(result.refreshToken(), refreshCookieMaxAge());
         response.addHeader("Set-Cookie", cookie.toString());
         return ResponseEntity.ok(
                 new AuthResponse(result.accessToken(), result.email(), result.usertype(), result.userId(), result.tier()));

@@ -28,10 +28,39 @@ Local login, signup, verification, OAuth, refresh, logout, and device operations
 
 - Access tokens are returned to the client and sent as `Authorization: Bearer <token>`.
 - Refresh tokens are stored in an HttpOnly cookie named `refreshToken`.
-- `POST /auth/refresh` rotates or renews authentication using the cookie.
-- `POST /auth/logout` clears the refresh session.
+- `POST /auth/refresh` consumes the cookie and sets a replacement. Refresh tokens are single-use.
+- `POST /auth/logout` ends the session behind the cookie and blacklists the presented access token.
 - Protected controller methods use `@RequireAuth`, optionally with allowed roles.
 - Company- and vendor-scoped services also verify membership and role within the requested resource.
+
+### Sessions
+
+Each sign-in (password, device verification, or OAuth) starts a **session** with a random id. The id survives refresh-token rotation and is embedded in every access token as the `sid` claim.
+
+- Refresh tokens and blacklisted access tokens are stored in Redis only as SHA-256 hashes.
+- A consumed refresh token leaves a "spent" marker. Presenting it again within `JWT_REFRESH_REUSE_GRACE_SECONDS` (default 10) is treated as a benign race: the request gets `401`, and the session is kept. Presenting it after that window is treated as theft. The whole session is revoked and the event is audited as `REFRESH_REUSE_DETECTED`.
+- Revoking a session also rejects its outstanding access tokens straight away, rather than when they expire. Revoking every session of a user, for example after a password change, does the same for access tokens without a `sid`.
+- The cookie's `Max-Age` equals `JWT_REFRESH_TTL_SECONDS`. Its `Path` is `/`, because the frontend proxy checks whether the cookie is present on page routes. There is no `__Host-` prefix, because that prefix requires `Secure`, which local HTTP development turns off.
+
+### CSRF Protection for Cookie Endpoints
+
+Endpoints authenticated by the `refreshToken` cookie rather than a Bearer token carry `@CsrfGuarded`. Today these are `/auth/refresh` and `/auth/logout`. Such an endpoint rejects the request with `403` and code `CSRF_REJECTED` unless:
+
+- it sends `X-Requested-With: XMLHttpRequest`, which a cross-site page cannot add without a CORS preflight;
+- it does not send `Sec-Fetch-Site: cross-site`;
+- any `Origin` header it sends is listed in `CORS_ALLOWED_ORIGINS`.
+
+The frontend's API client sends the header on every request. This protection holds even where `COOKIE_SAME_SITE` is relaxed to `Lax` for local HTTP.
+
+### OAuth Sign-In
+
+The browser runs the provider's ID-token flow in a popup and posts the resulting token to `POST /auth/google`, `/auth/microsoft` or `/auth/apple` as `{"idToken": "…"}`. Each ID token must be bound to a sign-in this server started:
+
+1. `POST /auth/oauth/nonce` with `{"provider": "google" | "microsoft" | "apple"}` returns `{"nonce": "…", "expiresIn": 600}`, sent with `Cache-Control: no-store`. It is rate-limited per IP.
+2. The browser passes the nonce to the provider's authorize request, together with a random `state` that it checks itself.
+3. After verifying the token's signature, audience and issuer, the backend requires the token's `nonce` claim to match an outstanding nonce for the same provider and consumes it.
+
+A missing, expired, reused, or cross-provider nonce returns `401` with code `OAUTH_NONCE_INVALID`. The client should request a new nonce and start again. A replayed or injected ID token therefore cannot sign anyone in.
 
 The login request contract is:
 

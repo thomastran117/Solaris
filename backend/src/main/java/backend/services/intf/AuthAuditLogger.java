@@ -22,7 +22,13 @@ public interface AuthAuditLogger {
         EMAIL_VERIFIED,
         ROLE_CHANGED,
         REFUND_ISSUED,
-        OAUTH_ACCOUNT_LINKED
+        OAUTH_ACCOUNT_LINKED,
+        /** A consumed refresh token was presented again after the grace window; its session was revoked. */
+        REFRESH_REUSE_DETECTED,
+        /** An OAuth ID token carried a missing, expired, reused or cross-provider nonce. */
+        OAUTH_NONCE_REJECTED,
+        /** Every session of a user was revoked (role change, suspension, security reset). */
+        SESSIONS_REVOKED
     }
 
     /**

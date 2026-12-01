@@ -30,12 +30,12 @@ public class JwtConfiguration extends OncePerRequestFilter {
             final String token = request.getHeader("Authorization");
 
             if (token != null && token.startsWith("Bearer ")) {
-                String tokenWithoutBearer = token.substring(7);
-                // Reject tokens that were explicitly revoked at logout.
-                if (tokenService.isAccessTokenBlacklisted(tokenWithoutBearer)) {
+                // Rejects revoked tokens too: logout blacklist, revoked session, or the
+                // per-user not-before watermark.
+                Authentication authentication = tokenService.authenticateAccessToken(token.substring(7));
+                if (authentication == null) {
                     SecurityContextHolder.clearContext();
                 } else {
-                    Authentication authentication = tokenService.getAuthentication(tokenWithoutBearer);
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
             }
