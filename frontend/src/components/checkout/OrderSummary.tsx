@@ -4,7 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Package } from "lucide-react";
 import { pricingApi } from "../../api/pricing";
 import { cartSubtotal, lineTotal, type CartLine } from "../../stores/cartSlice";
-import { toQuoteItems } from "../../lib/checkout";
+import {
+  toQuoteItems,
+  unavailableLines,
+  unavailableMessage,
+} from "../../lib/checkout";
 import { formatMoney } from "../../lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/Card";
 import { Skeleton } from "../ui/Skeleton";
@@ -107,6 +111,7 @@ export function OrderSummary({
     lines.filter((l) => l.kind === "product")
   );
   const q = quote.data;
+  const unavailable = unavailableLines(lines, q);
   const money = (n: number) => formatMoney(n, currency);
   const total = (q ? q.finalTotal : productSubtotal) + kitEstimate;
 
@@ -116,6 +121,16 @@ export function OrderSummary({
         <CardTitle>Order summary</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        {unavailable.size > 0 && (
+          <p
+            role="alert"
+            className="rounded-md border border-danger/30 bg-danger-subtle px-3 py-2 text-xs font-medium text-danger"
+          >
+            {unavailable.size === 1
+              ? "An item in your cart can't be ordered right now."
+              : `${unavailable.size} items in your cart can't be ordered right now.`}
+          </p>
+        )}
         {showLines && (
           <ul className="divide-y text-sm">
             {lines.map((line) => (
@@ -151,6 +166,11 @@ export function OrderSummary({
                         {line.variantLabel}
                       </span>
                     )
+                  )}
+                  {unavailable.has(line.lineId) && (
+                    <span className="block text-xs font-medium text-danger">
+                      {unavailableMessage(unavailable.get(line.lineId)!)}
+                    </span>
                   )}
                 </span>
                 <span className="tabular-nums text-foreground">

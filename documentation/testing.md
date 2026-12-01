@@ -164,6 +164,7 @@ Also load a storefront page in a browser with JavaScript disabled. The content m
 The Python Playwright suite in `playwright/tests/` runs against a built frontend:
 
 - **`test_homepage.py`.** Home page, `/healthz`, and a real 404 for unknown routes.
+- **`test_catalog_browse.py`.** Browse filters, sort and in-stock survive a reload; a failed search shows an error with retry rather than "No products found"; add-to-cart waits for a variant; `?variant=` survives a reload; a sold-out variant never offers add-to-cart.
 - **`test_storefront_ssr.py`.** Every server-rendered storefront page shows its content with JavaScript disabled and with no `opacity:0` left behind. With JavaScript enabled, pages hydrate without console errors. The file also checks product metadata and JSON-LD escaping, `404` for missing entities, `noindex` for filtered listings, and that server rendering never forwards cookies or `Authorization`.
 - **`test_auth_boundary.py`.** It covers:
   - the proxy `307` to `/login?next=…`
@@ -204,6 +205,11 @@ Error envelopes follow the backend: a generic `message`, a stable `error.code`, 
 - `old` is `TOKEN_EXPIRED`.
 - `used` is `TOKEN_USED`.
 - Anything else is `TOKEN_INVALID`.
+
+Catalog fixtures for `test_catalog_browse.py`:
+- `VARIANT_PRODUCT_ID` (`66666666-…`) has an in-stock `Black` variant and a sold-out `Silver` one, for variant selection, `?variant=` reloads and the blocked add-to-cart.
+- A marketplace search for `q=outage` answers `503`, the backend's response when Elasticsearch is down.
+- `…/catalog/products/{id}/similar` returns an empty list.
 
 The stub resets its state only on restart, so restart it before rerunning the suite. The `Frontend Smoke Tests` CI job runs exactly this setup. To reproduce it locally from the repository root:
 

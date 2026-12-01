@@ -10,7 +10,10 @@ import { MapPin, ShieldAlert, ShoppingBag, Store, Truck } from "lucide-react";
 import { addressesApi, addressKeys } from "../api/addresses";
 import { ordersApi } from "../api/orders";
 import { AddressFields } from "../components/checkout/AddressFields";
-import { OrderSummary } from "../components/checkout/OrderSummary";
+import {
+  OrderSummary,
+  useCartQuote,
+} from "../components/checkout/OrderSummary";
 import { PaymentPanel } from "../components/checkout/PaymentPanel";
 import { StepUpPanel } from "../components/checkout/StepUpPanel";
 import PickupLocationPicker from "../components/order/PickupLocationPicker";
@@ -32,7 +35,11 @@ import { Input } from "../components/ui/Input";
 import { RadioCard } from "../components/ui/RadioCard";
 import { Skeleton } from "../components/ui/Skeleton";
 import { useCheckoutSubmit } from "../hooks/useCheckoutSubmit";
-import { buildOrderRequest, singleCompanyId } from "../lib/checkout";
+import {
+  buildOrderRequest,
+  singleCompanyId,
+  unavailableLines,
+} from "../lib/checkout";
 import {
   clearCheckoutDraft,
   loadCheckoutDraft,
@@ -184,6 +191,12 @@ function DetailsStep() {
         }
       : undefined;
   }, [method, saved, addressId, address]);
+
+  // Same query key as the OrderSummary quote, so this shares its request. Lines the quote
+  // reports as unorderable (sold out, no longer purchasable) block continuing; order creation
+  // still re-checks stock atomically.
+  const quote = useCartQuote(lines, currency ?? "", couponCode, destination);
+  const blockedLines = unavailableLines(lines, quote.data);
 
   // `target` lets the step-up resume submit the currency it saved, before the
   // URL (and so this render's `currency`) has caught up.
@@ -449,9 +462,20 @@ function DetailsStep() {
         </Card>
 
         <div className="space-y-3">
-          <Button type="submit" size="lg" className="w-full" loading={pending}>
+          <Button
+            type="submit"
+            size="lg"
+            className="w-full"
+            loading={pending}
+            disabled={blockedLines.size > 0}
+          >
             Continue to payment
           </Button>
+          {blockedLines.size > 0 && (
+            <p className="text-center text-xs font-medium text-danger">
+              Update the items marked in your order summary to continue.
+            </p>
+          )}
           <p className="text-center text-xs text-muted-foreground">
             We reserve your items when you continue. You&apos;ll choose shipping
             and pay on the next step.

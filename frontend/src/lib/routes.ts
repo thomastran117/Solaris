@@ -35,6 +35,12 @@ export const REFRESH_COOKIE = "refreshToken";
 /** Where to go after signing in when no valid `next` was requested. */
 export const DEFAULT_AFTER_LOGIN = "/";
 
+/**
+ * sessionStorage key holding the last catalog URL (path + filters) the shopper browsed, so a
+ * product page's "Back to catalogue" returns to the same results instead of the home page.
+ */
+export const LAST_BROWSE_URL_KEY = "shopwave:last-browse-url";
+
 /** Builds the login URL that returns the visitor to `pathAndQuery` afterwards. */
 export function loginUrlFor(pathAndQuery: string): string {
   return `/login?next=${encodeURIComponent(pathAndQuery)}`;
