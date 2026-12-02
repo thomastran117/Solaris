@@ -91,6 +91,40 @@ public interface ProductRepository extends JpaRepository<Product, java.util.UUID
            countQuery = "SELECT COUNT(p) FROM Product p")
     Page<Product> findAllWithCompanyPaged(Pageable pageable);
 
+    /**
+     * Indexable product URLs of a marketplace for the sitemap: ACTIVE, marketplace-listed,
+     * listed (hidden products stay out) and not from a vendor that isn't APPROVED. Mirrors the
+     * public catalog visibility rules.
+     */
+    @Query(value = """
+            SELECT new backend.dtos.responses.seo.ProductSitemapEntry(p.id, p.updatedAt)
+            FROM Product p
+            WHERE p.marketplaceId = :marketplaceId
+              AND p.marketplaceListed = true
+              AND p.listed = true
+              AND p.status = backend.models.enums.ProductStatus.ACTIVE
+              AND NOT EXISTS (
+                  SELECT mv.id FROM MarketplaceVendor mv
+                  WHERE mv.marketplace.id = :marketplaceId
+                    AND mv.vendorCompany.id = p.company.id
+                    AND mv.status <> backend.models.enums.VendorStatus.APPROVED)
+            ORDER BY p.id
+            """,
+           countQuery = """
+            SELECT COUNT(p) FROM Product p
+            WHERE p.marketplaceId = :marketplaceId
+              AND p.marketplaceListed = true
+              AND p.listed = true
+              AND p.status = backend.models.enums.ProductStatus.ACTIVE
+              AND NOT EXISTS (
+                  SELECT mv.id FROM MarketplaceVendor mv
+                  WHERE mv.marketplace.id = :marketplaceId
+                    AND mv.vendorCompany.id = p.company.id
+                    AND mv.status <> backend.models.enums.VendorStatus.APPROVED)
+            """)
+    Page<backend.dtos.responses.seo.ProductSitemapEntry> findSitemapEntries(
+            @Param("marketplaceId") java.util.UUID marketplaceId, Pageable pageable);
+
     /** Keyset page of product ids for bulk reindex — ids only, so a full pass never holds entities in memory. */
     @Query("SELECT p.id FROM Product p WHERE p.id > :after ORDER BY p.id")
     List<java.util.UUID> findIdsAfter(@Param("after") java.util.UUID after, Pageable pageable);

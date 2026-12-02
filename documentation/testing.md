@@ -73,6 +73,7 @@ The `fullinfra` profile uses the production Kafka serializer configuration uncha
 search-outbox relay with a 200 ms interval. The default `integration-test` profile disables the relay,
 so `search_index_outbox` rows stay pending there; `SearchIndexOutboxIT` (shard 8) relies on that to
 assert transactional writes, the `FOR UPDATE SKIP LOCKED` claim and set-based enqueue on PostgreSQL.
+`SitemapIT` (shard 3) checks the sitemap feeds' visibility rules on PostgreSQL (drafts, discontinued, hidden, other-marketplace and suspended-vendor listings excluded; paging).
 `CatalogSearchOutageIT` (shard 6) makes the mocked Elasticsearch client throw to pin the outage
 behaviour: marketplace search and filtered company search return `503`; the unfiltered company
 listing falls back to PostgreSQL with only `ACTIVE` and `listed` products.
