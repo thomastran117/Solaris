@@ -17,6 +17,13 @@ export const dynamic = "force-dynamic";
 const TAG =
   /^(product|collection):[A-Za-z0-9._~-]{1,200}$|^(collections:featured|sitemap)$/;
 
+/**
+ * Catalog tags whose change can add or remove a sitemap URL (a product published, hidden or
+ * deleted; a collection activated or archived). The backend only sends the entity tags, so the
+ * sitemap feeds, cached for an hour under their own tag, are expired alongside them.
+ */
+const SITEMAP_SOURCE = /^(product|collection):/;
+
 const bodySchema = z.object({
   tags: z.array(z.string().regex(TAG)).min(1).max(200),
 });
@@ -41,6 +48,9 @@ export async function POST(request: Request) {
   }
 
   const tags = [...new Set(parsed.data.tags)];
+  if (tags.some((t) => SITEMAP_SOURCE.test(t)) && !tags.includes("sitemap")) {
+    tags.push("sitemap");
+  }
   for (const tag of tags) {
     // Expire now (not stale-while-revalidate): a hidden or deleted product must not be served.
     revalidateTag(tag, { expire: 0 });

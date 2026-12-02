@@ -46,11 +46,26 @@ describe("POST /revalidate", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ revalidated: true, count: 2 });
+    expect(await res.json()).toEqual({ revalidated: true, count: 3 });
     expect(revalidateTag).toHaveBeenCalledWith("product:p1", { expire: 0 });
     expect(revalidateTag).toHaveBeenCalledWith("collection:winter-sound", {
       expire: 0,
     });
+  });
+
+  it("expires the sitemap feeds with any product or collection change", async () => {
+    await POST(request({ tags: ["product:p1"] }, "s3cret"));
+    expect(revalidateTag).toHaveBeenCalledWith("sitemap", { expire: 0 });
+
+    vi.clearAllMocks();
+    await POST(request({ tags: ["collections:featured"] }, "s3cret"));
+    expect(revalidateTag).not.toHaveBeenCalledWith("sitemap", {
+      expire: 0,
+    });
+
+    vi.clearAllMocks();
+    await POST(request({ tags: ["collection:a", "sitemap"] }, "s3cret"));
+    expect(revalidateTag).toHaveBeenCalledTimes(2);
   });
 
   it("refuses arbitrary tags and malformed bodies", async () => {
