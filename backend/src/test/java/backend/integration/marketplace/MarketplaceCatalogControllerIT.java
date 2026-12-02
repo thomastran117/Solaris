@@ -662,7 +662,8 @@ class MarketplaceCatalogControllerIT extends AbstractSearchKafkaIT {
                 .andExpect(jsonPath("$.data.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.data.vendorId").value(nullValue()))
                 .andExpect(jsonPath("$.data.listed").value(true))
-                .andExpect(jsonPath("$.data.preorderEnabled").value(false));
+                .andExpect(jsonPath("$.data.preorderEnabled").value(false))
+                .andExpect(jsonPath("$.data.backorderEnabled").value(false));
     }
 
     @Test

@@ -55,5 +55,10 @@ describe("seo helpers", () => {
         parseCatalogUrlParams(new URLSearchParams("maxPrice=9"))
       )
     ).toBe(false);
+    expect(
+      isCatalogIndexable(
+        parseCatalogUrlParams(new URLSearchParams("inStock=true"))
+      )
+    ).toBe(false);
   });
 });

@@ -12,7 +12,6 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  ShoppingBag,
   Store,
   Flag,
   Users,
@@ -26,9 +25,10 @@ import { companiesApi } from "../api/companies";
 import { followApi, announcementsApi } from "../api/follow";
 import SearchBar from "../components/search/SearchBar";
 import FacetPanel, {
+  EMPTY_FACET_SELECTION,
   type FacetSelection,
 } from "../components/search/FacetPanel";
-import ProductCard from "../components/product/ProductCard";
+import CatalogResults from "../components/search/CatalogResults";
 import CompanyHeader from "../components/company/CompanyHeader";
 import ReportModal from "../components/report/ReportModal";
 import type { SearchFacets } from "../types/search";
@@ -37,7 +37,9 @@ import type { RootState } from "../stores";
 import { useAnims } from "../hooks/useAnims";
 import { formatCalendarDate, formatCount } from "../lib/format";
 import {
+  CATALOG_PAGE_SIZE,
   catalogSearchRequest,
+  hasCatalogFilters,
   parseCatalogUrlParams,
 } from "../lib/catalogParams";
 import { companyKeys } from "../api/keys";
@@ -70,6 +72,7 @@ export default function CompanyPage() {
     sort: sortParam,
     direction: directionParam,
     page: pageParam,
+    inStock: inStockParam,
   } = urlParams;
 
   const [mobileFacetsOpen, setMobileFacetsOpen] = useState(false);
@@ -87,6 +90,7 @@ export default function CompanyPage() {
     brand: brandParam,
     minPrice: minPriceParam ? Number(minPriceParam) : null,
     maxPrice: maxPriceParam ? Number(maxPriceParam) : null,
+    inStock: inStockParam,
   };
 
   function updateParams(updates: Record<string, string | null>) {
@@ -96,7 +100,8 @@ export default function CompanyPage() {
       else next.set(k, v);
     }
     next.set("page", "0");
-    setSearchParams(next, { replace: true });
+    // A history entry per filter change: Back undoes it, refresh and shared links restore it.
+    setSearchParams(next);
   }
 
   function handleSearch(newQ: string) {
@@ -109,6 +114,7 @@ export default function CompanyPage() {
       brand: sel.brand,
       minPrice: sel.minPrice != null ? String(sel.minPrice) : null,
       maxPrice: sel.maxPrice != null ? String(sel.maxPrice) : null,
+      inStock: sel.inStock ? "true" : null,
     });
     setMobileFacetsOpen(false);
   }
@@ -121,7 +127,7 @@ export default function CompanyPage() {
   function handlePage(next: number) {
     const p = new URLSearchParams(searchParams);
     p.set("page", String(next));
-    setSearchParams(p, { replace: true });
+    setSearchParams(p);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -192,12 +198,7 @@ export default function CompanyPage() {
 
   const selectedSortIndex = selectedCatalogSortIndex(sortParam, directionParam);
 
-  const hasActiveFilters = !!(
-    categoryParam ||
-    brandParam ||
-    minPriceParam ||
-    maxPriceParam
-  );
+  const hasActiveFilters = hasCatalogFilters(urlParams);
 
   if (!enabled || companyResult.isError) {
     return (
@@ -381,14 +382,7 @@ export default function CompanyPage() {
                 {hasActiveFilters && (
                   <button
                     type="button"
-                    onClick={() =>
-                      handleFacetChange({
-                        category: null,
-                        brand: null,
-                        minPrice: null,
-                        maxPrice: null,
-                      })
-                    }
+                    onClick={() => handleFacetChange(EMPTY_FACET_SELECTION)}
                     className="inline-flex items-center gap-1 text-xs text-link hover:text-link transition-colors"
                   >
                     <X className="w-3 h-3" />
@@ -477,124 +471,35 @@ export default function CompanyPage() {
                     </button>
                   </span>
                 )}
-              </div>
-            )}
-
-            {/* Loading skeleton */}
-            {searchResult.isLoading && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-4">
-                {Array.from({ length: 12 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="rounded-xl border border-border bg-surface overflow-hidden animate-pulse"
-                  >
-                    <div className="aspect-square bg-surface" />
-                    <div className="p-4 space-y-2">
-                      <div className="h-2.5 bg-surface rounded w-2/3" />
-                      <div className="h-3.5 bg-surface rounded" />
-                      <div className="h-3.5 bg-surface rounded w-4/5" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Empty state */}
-            {!searchResult.isLoading && products.length === 0 && (
-              <motion.div
-                variants={fadeInUp}
-                initial="hidden"
-                animate="visible"
-                className="flex flex-col items-center justify-center py-24 text-center"
-              >
-                <ShoppingBag className="w-12 h-12 text-muted-foreground mb-4" />
-                <h3 className="text-lg font-semibold text-foreground mb-2">
-                  No products found
-                </h3>
-                <p className="text-sm text-muted-foreground max-w-xs">
-                  Try adjusting your search term or removing filters.
-                </p>
-                {hasActiveFilters && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleFacetChange({
-                        category: null,
-                        brand: null,
-                        minPrice: null,
-                        maxPrice: null,
-                      })
-                    }
-                    className="mt-4 text-sm text-link hover:text-link transition-colors"
-                  >
-                    Clear all filters
-                  </button>
-                )}
-              </motion.div>
-            )}
-
-            {/* Results grid */}
-            {!searchResult.isLoading && products.length > 0 && (
-              <motion.div
-                variants={stagger}
-                initial="hidden"
-                animate="visible"
-                className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-4"
-              >
-                {products.map((product) => (
-                  <ProductCard
-                    key={product.id}
-                    product={product}
-                    variants={fadeInUp}
-                  />
-                ))}
-              </motion.div>
-            )}
-
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div className="flex items-center justify-center gap-2 mt-10">
-                <button
-                  type="button"
-                  disabled={pageParam === 0}
-                  onClick={() => handlePage(pageParam - 1)}
-                  className="p-2 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-
-                {Array.from({ length: Math.min(totalPages, 7) }).map((_, i) => {
-                  const start = Math.max(
-                    0,
-                    Math.min(pageParam - 3, totalPages - 7)
-                  );
-                  const p = start + i;
-                  return (
+                {inStockParam && (
+                  <span className="inline-flex items-center gap-1.5 text-xs rounded-full border border-primary/40 bg-primary/10 px-3 py-1 text-foreground">
+                    In stock
                     <button
-                      key={p}
                       type="button"
-                      onClick={() => handlePage(p)}
-                      className={`w-8 h-8 rounded-full text-sm transition-colors ${
-                        p === pageParam
-                          ? "bg-primary text-primary-foreground"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted"
-                      }`}
+                      aria-label="Remove filter In stock"
+                      onClick={() => updateParams({ inStock: null })}
                     >
-                      {p + 1}
+                      <X className="w-3 h-3" aria-hidden />
                     </button>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  disabled={pageParam >= totalPages - 1}
-                  onClick={() => handlePage(pageParam + 1)}
-                  className="p-2 rounded-full border border-border text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
+                  </span>
+                )}
               </div>
             )}
+
+            <CatalogResults
+              products={products}
+              isLoading={searchResult.isLoading}
+              isError={searchResult.isError}
+              isRefetching={searchResult.isFetching}
+              onRetry={() => void searchResult.refetch()}
+              page={pageParam}
+              totalPages={totalPages}
+              totalItems={totalElements}
+              pageSize={CATALOG_PAGE_SIZE}
+              onPageChange={handlePage}
+              hasFilters={hasActiveFilters}
+              onClearFilters={() => handleFacetChange(EMPTY_FACET_SELECTION)}
+            />
           </div>
         </div>
       </div>

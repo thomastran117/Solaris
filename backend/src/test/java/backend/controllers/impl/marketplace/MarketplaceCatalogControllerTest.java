@@ -333,7 +333,8 @@ class MarketplaceCatalogControllerTest {
                 null,
                 true,
                 false,
-                null
+                null,
+                false
         );
     }
 }

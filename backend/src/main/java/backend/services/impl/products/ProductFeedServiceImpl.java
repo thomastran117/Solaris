@@ -134,8 +134,11 @@ public class ProductFeedServiceImpl implements ProductFeedService {
         List<ProductImageResponse> images = product.getImages().stream()
                 .map(this::toImageResponse)
                 .toList();
+        // Storefront responses report the pre-order flags order creation honours: the item's own flag
+        // only counts while the company has pre-orders switched on.
+        boolean preordersAccepted = product.getCompany().isPreordersEnabled();
         List<ProductVariantResponse> variants = product.getVariants().stream()
-                .map(this::toVariantResponse)
+                .map(v -> toVariantResponse(v, preordersAccepted))
                 .toList();
         String vendorName = vendor != null ? vendor.getVendorCompany().getName() : null;
         String vendorTier = vendor != null ? vendor.getTier().name() : null;
@@ -167,8 +170,9 @@ public class ProductFeedServiceImpl implements ProductFeedService {
                 product.getUpdatedAt(),
                 activePromotion,
                 product.isListed(),
-                product.isPreorderEnabled(),
-                product.getPreorderExpectedDate()
+                product.isPreorderEnabled() && preordersAccepted,
+                product.getPreorderExpectedDate(),
+                product.isBackorderEnabled()
         );
     }
 
@@ -176,7 +180,7 @@ public class ProductFeedServiceImpl implements ProductFeedService {
         return new ProductImageResponse(img.getId(), img.getImageUrl(), img.getDisplayOrder(), img.getCreatedAt());
     }
 
-    private ProductVariantResponse toVariantResponse(ProductVariant v) {
+    private ProductVariantResponse toVariantResponse(ProductVariant v, boolean preordersAccepted) {
         String title = Stream.of(v.getOption1(), v.getOption2(), v.getOption3())
                 .filter(Objects::nonNull)
                 .collect(Collectors.joining(" / "));
@@ -188,7 +192,7 @@ public class ProductFeedServiceImpl implements ProductFeedService {
                 v.getStock(),
                 v.getLowStockThreshold(),
                 v.isPurchasable(),
-                v.isPreorderEnabled(),
+                v.isPreorderEnabled() && preordersAccepted,
                 v.getPreorderExpectedDate(),
                 v.getOption1(),
                 v.getOption2(),
@@ -196,7 +200,8 @@ public class ProductFeedServiceImpl implements ProductFeedService {
                 title.isBlank() ? null : title,
                 v.getDisplayOrder(),
                 v.getCreatedAt(),
-                v.getUpdatedAt()
+                v.getUpdatedAt(),
+                v.isBackorderEnabled()
         );
     }
 }

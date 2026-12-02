@@ -37,7 +37,7 @@ Rules that follow from the policy:
 - **Server fetches are anonymous.** The server data helper never forwards cookies or `Authorization`, so server HTML and the Next.js data cache can only contain public data. Per-user state (follow status, back-in-stock subscriptions, price watches, loyalty balance) is fetched in the browser after hydration.
 - **Server-rendered storefront routes do not stream a `loading.tsx` fallback.** They await their prefetch so that HTML without JavaScript contains the content and `notFound()` returns HTTP `404`. A backend `5xx` or timeout renders the page without prefetched data, and the client retries.
 - **Entrance animations must not hide server HTML.** Framer Motion `initial` states are disabled for server-rendered and hydrated content and kept for content mounted after client navigation, always respecting `useReducedMotion`.
-- **Metadata.** Storefront routes define `generateMetadata` (title, description, Open Graph, canonical URL). `/browse` is `noindex` when free-text or price filters are present. Public saved lists, account routes, and merchant routes are `noindex`. `robots.txt` disallows protected prefixes.
+- **Metadata.** Storefront routes define `generateMetadata` (title, description, Open Graph, canonical URL). `/browse` is `noindex` when free-text, price, or in-stock filters are present. Public saved lists, account routes, and merchant routes are `noindex`. `robots.txt` disallows protected prefixes.
 
 ### Auth boundary
 

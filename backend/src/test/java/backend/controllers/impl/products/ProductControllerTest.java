@@ -672,7 +672,7 @@ class ProductControllerTest {
     private ProductVariantResponse makeVariantResponse() {
         return new ProductVariantResponse(
                 VARIANT_ID, null, new BigDecimal("14.99"), null, null, null,
-                false, false, null, null, null, null, null, 0, null, null);
+                false, false, null, null, null, null, null, 0, null, null, false);
     }
 
     private CreateProductRequest minimalCreateProductRequest() {

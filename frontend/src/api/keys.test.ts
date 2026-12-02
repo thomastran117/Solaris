@@ -37,6 +37,7 @@ describe("query keys", () => {
       "relevance",
       "desc",
       1,
+      false,
     ]);
     expect(productKeys.detail("mp", "p1")).toEqual(["product", "mp", "p1"]);
     expect(companyKeys.public("c1")).toEqual(["company", "public", "c1"]);
@@ -52,6 +53,7 @@ describe("query keys", () => {
       "relevance",
       "desc",
       1,
+      false,
     ]);
     expect(companyKeys.announcements("c1", 0)).toEqual([
       "announcements",

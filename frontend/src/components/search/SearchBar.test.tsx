@@ -70,7 +70,7 @@ describe("SearchBar", () => {
     const fetcher = makeFetcher(makeSuggestions());
     renderSearchBar({ suggestionsFetcher: fetcher });
 
-    await userEvent.type(screen.getByRole("searchbox"), "a");
+    await userEvent.type(screen.getByRole("combobox"), "a");
     // Wait well past the 250ms debounce to confirm no call was made
     await new Promise((r) => setTimeout(r, 350));
 
@@ -105,7 +105,7 @@ describe("SearchBar", () => {
     });
     renderSearchBar({ suggestionsFetcher: makeFetcher(suggestions) });
 
-    await userEvent.type(screen.getByRole("searchbox"), "wi");
+    await userEvent.type(screen.getByRole("combobox"), "wi");
 
     await waitFor(() =>
       expect(screen.getByText("Widget Pro")).toBeInTheDocument()
@@ -132,7 +132,7 @@ describe("SearchBar", () => {
     });
     renderSearchBar({ suggestionsFetcher: makeFetcher(suggestions) });
 
-    await userEvent.type(screen.getByRole("searchbox"), "ga");
+    await userEvent.type(screen.getByRole("combobox"), "ga");
     await waitFor(() => screen.getByText("Gadget"));
 
     fireEvent.mouseDown(screen.getByText("Gadget"));
@@ -145,8 +145,8 @@ describe("SearchBar", () => {
       suggestionsFetcher: makeFetcher(makeSuggestions()),
     });
 
-    await userEvent.type(screen.getByRole("searchbox"), "headphones");
-    fireEvent.submit(screen.getByRole("searchbox").closest("form")!);
+    await userEvent.type(screen.getByRole("combobox"), "headphones");
+    fireEvent.submit(screen.getByRole("combobox").closest("form")!);
 
     expect(onSearch).toHaveBeenCalledWith("headphones");
     expect(mockRouter.push).not.toHaveBeenCalled();
@@ -156,7 +156,7 @@ describe("SearchBar", () => {
     const suggestions = makeSuggestions({ categories: ["Electronics"] });
     renderSearchBar({ suggestionsFetcher: makeFetcher(suggestions) });
 
-    await userEvent.type(screen.getByRole("searchbox"), "el");
+    await userEvent.type(screen.getByRole("combobox"), "el");
     await waitFor(() => screen.getByText("Electronics"));
 
     fireEvent.mouseDown(screen.getByText("Electronics"));
@@ -180,7 +180,7 @@ describe("SearchBar", () => {
     });
     renderSearchBar({ suggestionsFetcher: makeFetcher(suggestions) });
 
-    await userEvent.type(screen.getByRole("searchbox"), "te");
+    await userEvent.type(screen.getByRole("combobox"), "te");
     await waitFor(() => screen.getByText("Test Product"));
 
     fireEvent.mouseDown(document.body);
@@ -188,6 +188,85 @@ describe("SearchBar", () => {
     await waitFor(() => {
       expect(screen.queryByText("Test Product")).not.toBeInTheDocument();
     });
+  });
+
+  it("exposes the combobox/listbox relationship", async () => {
+    renderSearchBar({
+      suggestionsFetcher: makeFetcher(
+        makeSuggestions({ categories: ["Lamps"] })
+      ),
+    });
+    const input = screen.getByRole("combobox");
+    expect(input).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.type(input, "la");
+    const listbox = await screen.findByRole("listbox");
+
+    expect(input).toHaveAttribute("aria-expanded", "true");
+    expect(input).toHaveAttribute("aria-controls", listbox.id);
+  });
+
+  it("arrow keys move the active option and Enter picks it", async () => {
+    renderSearchBar({
+      suggestionsFetcher: makeFetcher(
+        makeSuggestions({ categories: ["Lamps"], brands: ["Lumo"] })
+      ),
+    });
+    const input = screen.getByRole("combobox");
+    await userEvent.type(input, "lu");
+    await screen.findByRole("listbox");
+
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    const options = screen.getAllByRole("option");
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+    expect(input).toHaveAttribute("aria-activedescendant", options[1].id);
+
+    await userEvent.keyboard("{Enter}");
+    expect(mockRouter.push).toHaveBeenCalledWith("/browse?brand=Lumo");
+  });
+
+  it("ArrowUp wraps to the last option and Escape closes the list", async () => {
+    renderSearchBar({
+      suggestionsFetcher: makeFetcher(
+        makeSuggestions({ categories: ["Lamps"] })
+      ),
+    });
+    await userEvent.type(screen.getByRole("combobox"), "la");
+    await screen.findByRole("listbox");
+
+    await userEvent.keyboard("{ArrowUp}");
+    const options = screen.getAllByRole("option");
+    expect(options[options.length - 1]).toHaveTextContent("See all results");
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
+  it("offers 'See all results' even when there are no suggestions", async () => {
+    const { onSearch } = renderSearchBar({
+      suggestionsFetcher: makeFetcher(makeSuggestions()),
+    });
+    await userEvent.type(screen.getByRole("combobox"), "zzz");
+
+    expect(await screen.findByText(/No suggestions for/)).toBeInTheDocument();
+    fireEvent.mouseDown(
+      screen.getByRole("option", { name: /See all results/ })
+    );
+    expect(onSearch).toHaveBeenCalledWith("zzz");
+  });
+
+  it("shows an error row instead of silently closing when suggestions fail", async () => {
+    renderSearchBar({
+      suggestionsFetcher: vi.fn().mockRejectedValue(new Error("503")),
+    });
+    await userEvent.type(screen.getByRole("combobox"), "lamp");
+
+    expect(
+      await screen.findByText(/Suggestions are unavailable/)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: /See all results/ })
+    ).toBeInTheDocument();
   });
 
   it("uses catalogApi.getSuggestions when no suggestionsFetcher prop is given", async () => {
@@ -207,7 +286,7 @@ describe("SearchBar", () => {
 
     renderSearchBar(); // no suggestionsFetcher → falls back to catalogApi
 
-    await userEvent.type(screen.getByRole("searchbox"), "ap");
+    await userEvent.type(screen.getByRole("combobox"), "ap");
     await waitFor(() =>
       expect(screen.getByText("API Product")).toBeInTheDocument()
     );
