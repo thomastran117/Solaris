@@ -32,8 +32,10 @@ import backend.services.pricing.TaxDestination;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Service
@@ -65,8 +67,13 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
             throw new BadRequestException("items must contain at least one line");
         }
 
-        List<CartLine> cartLines = new ArrayList<>(request.getItems().size());
-        List<LineAvailabilityResponse> availability = new ArrayList<>(request.getItems().size());
+        int lineCount = request.getItems().size();
+        List<CartLine> cartLines = new ArrayList<>(lineCount);
+        LineAvailabilityResponse[] availability = new LineAvailabilityResponse[lineCount];
+        // Stock is checked against the combined demand of identical product+variant lines, the same
+        // way order creation merges them before reserving stock.
+        List<StockCheck> stockChecks = new ArrayList<>();
+        Map<LineKey, Integer> demand = new HashMap<>();
         for (int i = 0; i < request.getItems().size(); i++) {
             Item item = request.getItems().get(i);
 
@@ -85,7 +92,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                         bundle.getCompany().getId(),
                         bundle.getId()));
                 // Bundle stock depends on every component; order creation checks it atomically.
-                availability.add(LineAvailabilityResponse.ok(i));
+                availability[i] = LineAvailabilityResponse.ok(i);
             } else {
                 Product product = productRepository.findById(item.getProductId())
                         .orElseThrow(() -> new ResourceNotFoundException("Product not found: " + item.getProductId()));
@@ -102,19 +109,25 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                     ProductVariant variant = variantRepository.findByIdAndProductId(variantId, product.getId())
                             .orElseThrow(() -> new ResourceNotFoundException("Variant not found: " + variantId));
                     unitPrice = variant.getPrice();
-                    availability.add(!product.isPurchasable() || !variant.isPurchasable()
-                            ? LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.NOT_PURCHASABLE)
-                            : stockAvailability(i, item.getQuantity(), variant.getStock(),
-                                    variant.isBackorderEnabled() || variant.isPreorderEnabled()));
+                    if (!product.isPurchasable() || !variant.isPurchasable()) {
+                        availability[i] = LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.NOT_PURCHASABLE);
+                    } else {
+                        LineKey key = new LineKey(product.getId(), variantId);
+                        demand.merge(key, item.getQuantity(), Integer::sum);
+                        stockChecks.add(new StockCheck(i, key, variant.getStock(),
+                                oversellAllowed(variant.isBackorderEnabled(), variant.isPreorderEnabled(), product)));
+                    }
                 } else {
                     unitPrice = product.getPrice();
                     if (!product.isPurchasable()) {
-                        availability.add(LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.NOT_PURCHASABLE));
+                        availability[i] = LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.NOT_PURCHASABLE);
                     } else if (variantRepository.existsByProductId(product.getId())) {
-                        availability.add(LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.VARIANT_REQUIRED));
+                        availability[i] = LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.VARIANT_REQUIRED);
                     } else {
-                        availability.add(stockAvailability(i, item.getQuantity(), product.getStock(),
-                                product.isBackorderEnabled() || product.isPreorderEnabled()));
+                        LineKey key = new LineKey(product.getId(), null);
+                        demand.merge(key, item.getQuantity(), Integer::sum);
+                        stockChecks.add(new StockCheck(i, key, product.getStock(),
+                                oversellAllowed(product.isBackorderEnabled(), product.isPreorderEnabled(), product)));
                     }
                 }
                 cartLines.add(new CartLine(
@@ -126,6 +139,11 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                         product.getCompany().getId(),
                         null));
             }
+        }
+
+        for (StockCheck check : stockChecks) {
+            availability[check.index()] = stockAvailability(check.index(), demand.get(check.key()),
+                    check.stock(), check.oversellAllowed());
         }
 
         Set<UUID> segmentIds = userId != null
@@ -151,10 +169,22 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                 destination);
 
         PricingResult result = pricingEngine.quote(ctx);
-        return toResponse(result, currency, availability);
+        return toResponse(result, currency, List.of(availability));
     }
 
-    /** Null stock = untracked; backorder/pre-order lines are always orderable. */
+    private record LineKey(UUID productId, UUID variantId) {}
+
+    private record StockCheck(int index, LineKey key, Integer stock, boolean oversellAllowed) {}
+
+    /**
+     * Mirrors order creation: backorder always lets a sold-out line through, pre-order only when the
+     * company has pre-orders switched on as well.
+     */
+    private static boolean oversellAllowed(boolean backorderEnabled, boolean preorderEnabled, Product product) {
+        return backorderEnabled || (preorderEnabled && product.getCompany().isPreordersEnabled());
+    }
+
+    /** Null stock = untracked; {@code quantity} is the combined demand for the product+variant. */
     static LineAvailabilityResponse stockAvailability(int index, int quantity, Integer stock, boolean oversellAllowed) {
         if (stock == null || oversellAllowed || stock >= quantity) {
             return LineAvailabilityResponse.ok(index);

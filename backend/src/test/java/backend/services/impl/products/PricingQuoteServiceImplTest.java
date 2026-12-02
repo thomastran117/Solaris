@@ -302,6 +302,67 @@ class PricingQuoteServiceImplTest {
     }
 
     @Test
+    void availability_preorderItem_needsTheCompanySwitchToo() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
+        Product product = product();
+        product.setStock(0);
+        product.setPreorderEnabled(true);
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
+        stubEngine();
+
+        // Company pre-orders are off by default: order creation would reject this line.
+        assertEquals(LineAvailabilityResponse.OUT_OF_STOCK, service.quote(req, null).availability().get(0).reason());
+
+        product.getCompany().setPreordersEnabled(true);
+        assertTrue(service.quote(req, null).availability().get(0).available());
+    }
+
+    @Test
+    void availability_preorderVariant_needsTheCompanySwitchToo() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, VARIANT_ID));
+        Product product = product();
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
+        ProductVariant variant = new ProductVariant();
+        variant.setPrice(new BigDecimal("12.00"));
+        variant.setStock(0);
+        variant.setPreorderEnabled(true);
+        when(variantRepository.findByIdAndProductId(VARIANT_ID, PRODUCT_ID)).thenReturn(Optional.of(variant));
+        stubEngine();
+
+        assertFalse(service.quote(req, null).availability().get(0).available());
+
+        product.getCompany().setPreordersEnabled(true);
+        assertTrue(service.quote(req, null).availability().get(0).available());
+    }
+
+    @Test
+    void availability_duplicateLines_areCheckedAgainstCombinedDemand() {
+        PricingQuoteRequest.Item first = productItem(PRODUCT_ID, VARIANT_ID);
+        first.setQuantity(3);
+        PricingQuoteRequest.Item second = productItem(PRODUCT_ID, VARIANT_ID);
+        second.setQuantity(3);
+        PricingQuoteRequest req = new PricingQuoteRequest();
+        req.setItems(List.of(first, second));
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product()));
+        ProductVariant variant = new ProductVariant();
+        variant.setPrice(new BigDecimal("12.00"));
+        variant.setStock(5);
+        when(variantRepository.findByIdAndProductId(VARIANT_ID, PRODUCT_ID)).thenReturn(Optional.of(variant));
+        stubEngine();
+
+        List<LineAvailabilityResponse> lines = service.quote(req, null).availability();
+
+        // 3 + 3 > 5: neither line can be ordered as requested, though each fits on its own.
+        assertEquals(2, lines.size());
+        for (int i = 0; i < 2; i++) {
+            assertEquals(i, lines.get(i).index());
+            assertFalse(lines.get(i).available());
+            assertEquals(LineAvailabilityResponse.INSUFFICIENT_STOCK, lines.get(i).reason());
+            assertEquals(5, lines.get(i).availableQuantity());
+        }
+    }
+
+    @Test
     void stockAvailability_rules() {
         assertTrue(PricingQuoteServiceImpl.stockAvailability(0, 3, null, false).available(), "untracked");
         assertTrue(PricingQuoteServiceImpl.stockAvailability(0, 3, 3, false).available(), "exact stock");
