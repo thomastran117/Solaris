@@ -247,7 +247,7 @@ Public, anonymous feeds the storefront turns into `/sitemap.xml`. They return on
 | Endpoint | Entries |
 | -------- | ------- |
 | `GET /marketplaces/{marketplaceId}/sitemap/products?page=&size=` | `{id, lastModified}` for `ACTIVE`, marketplace-listed, `listed` products of that marketplace whose vendor is `APPROVED` (or first-party). Drafts, scheduled, discontinued, archived and hidden products are excluded. |
-| `GET /marketplaces/{marketplaceId}/sitemap/collections?page=&size=` | `{slug, lastModified}` for `ACTIVE` collections of companies with a listed product on that marketplace. |
+| `GET /marketplaces/{marketplaceId}/sitemap/collections?page=&size=` | `{slug, lastModified}` for `ACTIVE` collections of companies with an `ACTIVE`, marketplace-listed product on that marketplace (the rule the public collection page uses). |
 
 Both return `{entries, page, size, totalPages, totalElements}` in `data` (not the `meta` pagination of list endpoints) and accept `size` up to 1000 (default 1000). An unknown marketplace returns `404`.
 

@@ -95,11 +95,18 @@ class SitemapIT extends AbstractIntegrationIT {
         collection(vendor, "summer-picks", CollectionStatus.ACTIVE);
         collection(vendor, "draft-picks", CollectionStatus.DRAFT);
         collection(elsewhere, "not-here", CollectionStatus.ACTIVE);
+        // Marketplace-listed but not ACTIVE: the public /collections/{slug} lookup 404s for this
+        // vendor, so the feed must not advertise its collections.
+        Company inactive = company(owner, "Inactive Vendor");
+        product(inactive, marketplace.getId(), ProductStatus.DRAFT, true, true);
+        product(inactive, marketplace.getId(), ProductStatus.DISCONTINUED, true, true);
+        collection(inactive, "unreachable-picks", CollectionStatus.ACTIVE);
 
         mockMvc.perform(get("/marketplaces/{id}/sitemap/collections", marketplace.getId()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.entries", hasSize(1)))
-                .andExpect(jsonPath("$.data.entries[0].slug").value("summer-picks"));
+                .andExpect(jsonPath("$.data.entries[0].slug").value("summer-picks"))
+                .andExpect(jsonPath("$.data.totalElements").value(1));
     }
 
     @Test
