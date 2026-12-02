@@ -82,7 +82,7 @@ A configured default marketplace ID resolves the storefront marketplace while ke
 - Server-rendered pages must stay deterministic between server and client: no module-scope `window` access, explicit locale and time zone formatting on storefront pages, and portals only after mount.
 - Every request that Next.js proxies reaches the backend from the frontend container's IP. The backend honors `X-Forwarded-For` only for configured trusted proxies (`ClientRequestFilter`), and none are configured. Per-IP auth rate-limit buckets are therefore shared by all users, exactly as with Nginx today. This is not a regression; a backend follow-up will add safe forwarded-address handling.
 - SSE and WebSocket traffic through the Next.js rewrite was verified in #86. WebSocket upgrades, including the STOMP subprotocol, pass through and are not cut while idle. SSE required `compress: false`, because Next.js compression buffered the event stream until it closed. The rewrite's idle timeout is set to 60 seconds, matching the previous Nginx container. `NEXT_PUBLIC_BACKEND_WS_URL` remains available for deployments that route WebSockets elsewhere.
-- Image optimization (`next/image`), a sitemap, and multi-marketplace routing are deferred.
+- Image optimization (`next/image`) and multi-marketplace routing are deferred. A sitemap and on-demand cache revalidation were added later in #95.
 
 ## Rollout and Rollback
 

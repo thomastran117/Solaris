@@ -11,7 +11,14 @@ import uuid
 import pytest
 from playwright.async_api import expect
 
-from stub_api import COMPANY_ID, KIT_ID, LOG, PRODUCT_ID
+from stub_api import (
+    COMPANY_ID,
+    HIDDEN_PRODUCT_ID,
+    KIT_ID,
+    LOG,
+    PRODUCT_ID,
+    VARIANT_PRODUCT_ID,
+)
 
 PAGES = [
     ("/", "Winter Sound Picks"),
@@ -95,6 +102,56 @@ async def test_filtered_listings_are_noindex(context, base_url):
     assert '<meta name="robots" content="noindex, follow"/>' in html
     html = await (await context.request.get(f"{base_url}/browse?category=Audio&sort=price&page=2")).text()
     assert re.search(r'<link rel="canonical" href="[^"]*/browse\?category=Audio&amp;page=2"', html)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_hidden_product_renders_but_is_kept_out_of_search(context, base_url):
+    """#95: listed=false products stay buyable by direct link, without index or structured data."""
+    response = await context.request.get(f"{base_url}/products/{HIDDEN_PRODUCT_ID}")
+    assert response.status == 200
+    html = await response.text()
+    assert "Unlisted Studio Monitors" in html
+    assert '<meta name="robots" content="noindex, follow"/>' in html
+    assert "application/ld+json" not in html
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_listed_product_is_indexable(context, base_url):
+    html = await (await context.request.get(f"{base_url}/products/{PRODUCT_ID}")).text()
+    assert 'name="robots"' not in html
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_sitemap_lists_public_urls_from_the_feeds(context, base_url):
+    response = await context.request.get(f"{base_url}/sitemap.xml")
+    assert response.status == 200
+    xml = await response.text()
+    assert f"/products/{PRODUCT_ID}</loc>" in xml
+    assert f"/products/{VARIANT_PRODUCT_ID}</loc>" in xml
+    assert "/collections/winter-sound</loc>" in xml
+    assert "/browse</loc>" in xml
+    assert HIDDEN_PRODUCT_ID not in xml
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_robots_points_to_the_sitemap(context, base_url):
+    body = await (await context.request.get(f"{base_url}/robots.txt")).text()
+    assert re.search(r"^Sitemap: \S*/sitemap\.xml$", body, re.M)
+    assert "Disallow: /revalidate" in body
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_revalidate_requires_the_shared_secret(context, base_url):
+    response = await context.request.post(
+        f"{base_url}/revalidate", data={"tags": [f"product:{PRODUCT_ID}"]}
+    )
+    assert response.status == 401
+    response = await context.request.post(
+        f"{base_url}/revalidate",
+        data={"tags": [f"product:{PRODUCT_ID}"]},
+        headers={"x-revalidate-secret": "guess"},
+    )
+    assert response.status == 401
 
 
 @pytest.mark.asyncio(loop_scope="session")

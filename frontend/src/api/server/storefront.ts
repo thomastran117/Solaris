@@ -27,8 +27,21 @@ import { ApiHttpError, serverGet } from "./http";
 
 const seg = encodeURIComponent;
 
+/**
+ * Cache tags the backend revalidates after catalog changes (POST /revalidate). Pages built from
+ * a tagged read refresh immediately; everything else within its ISR window.
+ */
+export const storefrontTags = {
+  product: (productId: string) => `product:${productId}`,
+  collection: (slug: string) => `collection:${slug}`,
+  featuredCollections: "collections:featured",
+  sitemap: "sitemap",
+} as const;
+
 export const getFeaturedCollections = cache((mp: string) =>
-  serverGet<Collection[]>(`/marketplaces/${seg(mp)}/collections/featured`)
+  serverGet<Collection[]>(`/marketplaces/${seg(mp)}/collections/featured`, {
+    tags: [storefrontTags.featuredCollections],
+  })
 );
 
 export const searchMarketplaceCatalog = (mp: string, p: CatalogUrlParams) =>
@@ -41,7 +54,8 @@ export const searchMarketplaceCatalog = (mp: string, p: CatalogUrlParams) =>
 
 export const getCatalogProduct = cache((mp: string, productId: string) =>
   serverGet<CatalogProduct>(
-    `/marketplaces/${seg(mp)}/catalog/products/${seg(productId)}`
+    `/marketplaces/${seg(mp)}/catalog/products/${seg(productId)}`,
+    { tags: [storefrontTags.product(productId)] }
   )
 );
 
@@ -67,13 +81,47 @@ export const getPublishedAnnouncements = (
   });
 
 export const getCollectionBySlug = cache((mp: string, slug: string) =>
-  serverGet<Collection>(`/marketplaces/${seg(mp)}/collections/${seg(slug)}`)
+  serverGet<Collection>(`/marketplaces/${seg(mp)}/collections/${seg(slug)}`, {
+    tags: [storefrontTags.collection(slug)],
+  })
 );
 
 export const getCollectionMembers = (mp: string, slug: string) =>
   serverGet<CollectionProductsPage>(
     `/marketplaces/${seg(mp)}/collections/${seg(slug)}/products`,
-    { searchParams: { page: 0, size: COLLECTION_MEMBERS_PAGE_SIZE } }
+    {
+      searchParams: { page: 0, size: COLLECTION_MEMBERS_PAGE_SIZE },
+      tags: [storefrontTags.collection(slug)],
+    }
+  );
+
+/** One page of a sitemap feed (`GET /marketplaces/{mp}/sitemap/{kind}`). */
+export interface SitemapPage<T> {
+  entries: T[];
+  page: number;
+  size: number;
+  totalPages: number;
+  totalElements: number;
+}
+
+export const getSitemapProducts = (mp: string, page: number) =>
+  serverGet<SitemapPage<{ id: string; lastModified: string | null }>>(
+    `/marketplaces/${seg(mp)}/sitemap/products`,
+    {
+      searchParams: { page, size: 1000 },
+      revalidate: 3600,
+      tags: [storefrontTags.sitemap],
+    }
+  );
+
+export const getSitemapCollections = (mp: string, page: number) =>
+  serverGet<SitemapPage<{ slug: string; lastModified: string | null }>>(
+    `/marketplaces/${seg(mp)}/sitemap/collections`,
+    {
+      searchParams: { page, size: 1000 },
+      revalidate: 3600,
+      tags: [storefrontTags.sitemap],
+    }
   );
 
 export const getKit = cache((companyId: string, kitId: string) =>

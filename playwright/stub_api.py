@@ -39,6 +39,7 @@ COMPANY_ID = "22222222-2222-2222-2222-222222222222"
 PRODUCT_ID = "33333333-3333-3333-3333-333333333333"
 KIT_ID = "55555555-5555-5555-5555-555555555555"
 VARIANT_PRODUCT_ID = "66666666-6666-6666-6666-666666666666"
+HIDDEN_PRODUCT_ID = "88888888-8888-8888-8888-888888888888"
 NOW = "2026-11-01T12:00:00Z"
 
 PRODUCT = {
@@ -76,6 +77,14 @@ VARIANT_PRODUCT = {
         _variant("v-silver", "Silver", 54.0, 0),
     ],
 }
+# Buyable by direct link but hidden from browse/search (listed=false): noindex, no JSON-LD (#95).
+HIDDEN_PRODUCT = {**PRODUCT, "id": HIDDEN_PRODUCT_ID, "name": "Unlisted Studio Monitors", "listed": False}
+
+
+def sitemap_page(entries):
+    return {"entries": entries, "page": 0, "size": 1000, "totalPages": 1, "totalElements": len(entries)}
+
+
 FACETS = {"categories": [{"value": "Audio", "count": 1}], "brands": [{"value": "Aurora", "count": 1}], "priceRanges": []}
 COLLECTION = {
     "id": "c1", "companyId": None, "name": "Winter Sound Picks", "slug": "winter-sound",
@@ -283,6 +292,12 @@ ROUTES = [
     (rf"^/api/marketplaces/{MP}/catalog/products/{PRODUCT_ID}$", lambda: ok(PRODUCT)),
     (rf"^/api/marketplaces/{MP}/catalog/products/{VARIANT_PRODUCT_ID}$", lambda: ok(VARIANT_PRODUCT)),
     (rf"^/api/marketplaces/{MP}/catalog/products/[^/]+/similar$", lambda: ok([])),
+    (rf"^/api/marketplaces/{MP}/catalog/products/{HIDDEN_PRODUCT_ID}$", lambda: ok(HIDDEN_PRODUCT)),
+    # The backend's sitemap feeds already exclude hidden/unpublished products (SitemapIT).
+    (rf"^/api/marketplaces/{MP}/sitemap/products$", lambda: ok(sitemap_page([
+        {"id": PRODUCT_ID, "lastModified": NOW}, {"id": VARIANT_PRODUCT_ID, "lastModified": NOW}]))),
+    (rf"^/api/marketplaces/{MP}/sitemap/collections$", lambda: ok(sitemap_page([
+        {"slug": "winter-sound", "lastModified": NOW}]))),
     (rf"^/api/marketplaces/{MP}/catalog/products$", lambda: ok(paged([PRODUCT], facets=FACETS))),
     (rf"^/api/companies/{COMPANY_ID}/public$", lambda: ok(COMPANY)),
     (rf"^/api/companies/{MP}/catalog/search$", lambda: ok(paged([PRODUCT], facets=FACETS))),
