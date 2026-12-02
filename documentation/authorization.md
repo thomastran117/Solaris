@@ -21,7 +21,7 @@ Every endpoint requires sign-in through `@RequireAuth` unless it is public. A co
 | `USER` | Default for every account. It covers customer features only: the caller's own orders, returns, addresses, subscriptions, tickets, lists, and so on. |
 | `SUPPORT` | Staff endpoints marked `{"SUPPORT","MODERATOR","ADMIN"}`: disputes, support-ticket and order-issue triage, customer credit, internal notes. |
 | `MODERATOR` | Everything `SUPPORT` can do, plus `{"ADMIN","MODERATOR"}` endpoints such as voiding gift cards. |
-| `ADMIN` | Everything above, plus the 21 `{"ADMIN"}` endpoints: user roles, feedback, reports, search reindex and indexing-failure remediation, tax rates, pricing reports, review moderation and Q&A moderation. |
+| `ADMIN` | Everything above, plus the 22 `{"ADMIN"}` endpoints: user roles, feedback, reports, search reindex and indexing-failure remediation, tax rates, pricing reports, review moderation and Q&A moderation. |
 | `MERCHANT`, `VENDOR_OWNER`, `VENDOR_STAFF`, `MARKETPLACE_OPERATOR` | **Not enforced anywhere.** They appear only in seed data. Seller access comes from company membership and ownership, not from these roles. Do not gate new code on them. |
 
 A user's role change revokes all of their sessions (`UserServiceImpl.setRole` → `TokenService.revokeAllRefreshTokensForUser`). Without this, an old access token would keep its old `role` claim for up to `JWT_ACCESS_TTL_SECONDS`. The `SecurityUtils` checks read the role from the database, so they always see the current value.

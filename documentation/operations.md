@@ -93,7 +93,8 @@ PostgreSQL is authoritative; Elasticsearch is a derived read model.
 - Check `ES_HOST`, `ES_PORT`, `ES_SCHEME`, and credentials.
 - Use the product reindex administration path only with an authorized account and after understanding the workload.
 - A search miss immediately after a write can be eventual-consistency delay rather than lost database data.
-- New fields added to a search document class are applied to the live index at startup. Run `POST /admin/search/reindex` once with an admin account to backfill them on existing documents; until then, catalog sorts on the new fields still succeed and place documents that lack the field last. If the startup log reports that the current mapping could not be applied, the same endpoint rolls over to a freshly mapped index.
+- New fields added to a search document class are applied to the live index at startup. Run `POST /admin/search/reindex` once with an admin account to backfill them on existing documents; until then, catalog sorts on the new fields still succeed and place documents that lack the field last, and documents without `vendorActive` are treated as active. If the startup log reports that the current mapping could not be applied, the same endpoint rebuilds into a freshly mapped index.
+- `IndexVersionManager` alone creates the product and bundle indexes; Spring Data's automatic index creation is disabled for them. With versioning disabled, create the indexes yourself (with the analyzers from `SearchIndexSettings`) before the first write.
 
 ### Index change pipeline and failure remediation
 
@@ -107,6 +108,23 @@ Every change that affects a search document — product and bundle edits, varian
 | Record with no usable id | `product-events.dlq` | Rare (corrupt key and payload). Identify the aggregate from the record and re-save it, or run a reindex. |
 
 Published outbox rows are purged after `SEARCH_OUTBOX_RETENTION_DAYS`.
+
+### Reindex and replay runbook
+
+Run a full reindex after deploying a search mapping or analyzer change, after restoring PostgreSQL from a backup, or when `[SEARCH DRIFT]` persists after fixing the cause.
+
+1. `POST /admin/search/reindex` with an admin account. Note the `jobId`.
+2. Poll `GET /admin/search/reindex/{jobId}` until `status` is not `RUNNING`.
+3. On `COMPLETED`, `documents` lists what was written per index and `replayed` how many aggregates changed during the rebuild and were re-synced after the swap. `deferred` counts replayed aggregates whose sync failed; they are queued in `indexing_failures` (see `GET /admin/search/failures`) and retried automatically.
+4. On `FAILED`, read `error`, fix the cause and start again (the hourly rate limit applies). A failure before the alias swap deletes the half-built index, and the previous index keeps serving. A failure after the swap never deletes the index the alias points to: if the new version row cannot be saved, the alias is moved back to the previous index; if that also fails, the error says the alias serves the new index, both indexes are kept, and the replay still runs. In that last case, check `GET _alias/products` (or `bundles`), make `index_versions` match it, and delete the unused index before the next reindex.
+
+What the job does for `products` and then `bundles`: create the next versioned index with the current settings and mapping, rebuild every document from PostgreSQL in pages while mirroring incremental writes into it, swap the alias atomically, re-sync every aggregate whose outbox row was written since the rebuild began, then delete the old index. Because documents come from PostgreSQL rather than a copy of the old index, entries for deleted rows disappear. Repeating the job is safe.
+
+With `ES_VERSIONING_ENABLED=false` there are no versioned aliases; the job re-queues every document into the live index instead (`mode=INCREMENTAL`) and cannot drop stale documents.
+
+For one tenant, `POST /companies/{companyId}/products/reindex` re-queues that company's products and bundles and deletes its orphaned product documents without touching other tenants.
+
+The reviews and reports indexes still use the copy-based rollover in their own admin endpoints.
 
 ## Kafka Troubleshooting
 

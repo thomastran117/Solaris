@@ -166,6 +166,29 @@ class ProductIndexingServiceTest {
     }
 
     @Test
+    void syncProductsOrDefer_elasticsearchFailure_persistsRetryRowsInsteadOfThrowing() {
+        when(productRepository.findAllByIdInWithCompany(anyCollection())).thenReturn(List.of(product()));
+        doThrow(new RuntimeException("ES down")).when(productSearchRepository).saveAll(any());
+
+        assertThat(service.syncProductsOrDefer(List.of(PRODUCT_ID))).isEqualTo(1);
+
+        ArgumentCaptor<IndexingFailure> saved = ArgumentCaptor.forClass(IndexingFailure.class);
+        verify(failureRepository).save(saved.capture());
+        assertThat(saved.getValue().getDocumentId()).isEqualTo(PRODUCT_ID);
+        assertThat(saved.getValue().getOperation()).isEqualTo("INDEX");
+        assertThat(saved.getValue().getDocumentType()).isEqualTo("PRODUCT");
+    }
+
+    @Test
+    void syncBundlesOrDefer_success_defersNothing() {
+        when(bundleRepository.findAllById(anyCollection())).thenReturn(List.of(bundle()));
+
+        assertThat(service.syncBundlesOrDefer(List.of(BUNDLE_ID))).isZero();
+        assertThat(service.syncProductsOrDefer(List.of())).isZero();
+        verify(failureRepository, never()).save(any());
+    }
+
+    @Test
     void deleteProducts_removesIds() {
         service.deleteProducts(List.of(PRODUCT_ID));
         verify(productSearchRepository).deleteAllById(anyCollection());

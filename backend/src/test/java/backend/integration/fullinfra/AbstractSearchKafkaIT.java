@@ -162,7 +162,8 @@ public abstract class AbstractSearchKafkaIT {
     private static final String SETTINGS_ONLY_BODY = "{\"settings\":{" + ANALYSIS + "}}";
     private static final String PRODUCTS_BODY = "{\"settings\":{" + ANALYSIS + "}," + PRODUCTS_MAPPINGS + "}";
 
-    private static void createSearchIndices(String esBaseUrl) {
+    /** Creates the pre-baked concrete test indices; also used to restore them after an alias-based test. */
+    protected static void createSearchIndices(String esBaseUrl) {
         java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient();
         for (String index : new String[]{"products", "bundles", "reports", "reviews"}) {
             // The products index gets explicit mappings (its read path aggregates/filters on typed
