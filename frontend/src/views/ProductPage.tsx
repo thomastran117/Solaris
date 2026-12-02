@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { isAxiosError } from "axios";
 import { useParams, useRouter } from "next/navigation";
 import { useSelector, useDispatch } from "react-redux";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -38,6 +39,12 @@ import { loginUrlFor } from "../lib/routes";
 import { useIsClient } from "../hooks/useIsClient";
 import { useAnims } from "../hooks/useAnims";
 import { formatMoney } from "../lib/format";
+import { isProductAvailable, isVariantAvailable } from "../lib/availability";
+import { LAST_BROWSE_URL_KEY } from "../lib/routes";
+import { useUrlSearchParam } from "../hooks/useUrlSearchParam";
+import ProductGallery from "../components/product/ProductGallery";
+import SimilarProducts from "../components/product/SimilarProducts";
+import { ErrorState } from "../components/ui/ErrorState";
 
 function buildVariantLabel(v: {
   option1: string | null;
@@ -59,9 +66,8 @@ export default function ProductPage() {
   const accessToken = useSelector((s: RootState) => s.auth.accessToken);
   const dispatch = useDispatch<AppDispatch>();
 
-  const [selectedVariantId, setSelectedVariantId] = useState<string | null>(
-    null
-  );
+  // ?variant= keeps the choice across refresh and in shared links.
+  const [variantParam, setVariantParam] = useUrlSearchParam("variant");
   const { openCart } = useCartDrawer();
   const [saveOpen, setSaveOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
@@ -71,6 +77,9 @@ export default function ProductPage() {
     data: product,
     isLoading,
     isError,
+    error,
+    refetch,
+    isFetching,
   } = useQuery({
     queryKey: productKeys.detail(marketplaceId, productId),
     queryFn: () =>
@@ -158,10 +167,17 @@ export default function ProductPage() {
     retry: false,
   });
 
+  const variants = product?.variants ?? [];
+  const availableVariants = variants.filter(isVariantAvailable);
+  // An unknown id in the URL (stale link, deleted variant) is treated as no selection. A
+  // product whose only purchasable choice is one variant preselects it.
   const selectedVariant =
-    product?.variants.find((v) => v.id === selectedVariantId) ?? null;
+    variants.find((v) => v.id === variantParam) ??
+    (variantParam == null && variants.length === 1 ? variants[0] : null);
+  const selectedVariantId = selectedVariant?.id ?? null;
+  const needsVariant = variants.length > 0 && !selectedVariant;
   // When a variant is selected, use its stock directly (null = unlimited, 0 = depleted).
-  // Only fall back to product-level stock when no variant is selected, to avoid a
+  // Only fall back to product-level stock when the product has no variants, to avoid a
   // null-stock variant (unlimited) incorrectly inheriting a depleted product stock of 0.
   const effectiveStock = selectedVariant
     ? selectedVariant.stock
@@ -169,7 +185,10 @@ export default function ProductPage() {
   const isOutOfStock = effectiveStock === 0;
   const isPurchasable =
     selectedVariant?.purchasable ?? product?.purchasable ?? true;
-  const unavailable = isOutOfStock || !isPurchasable;
+  // With variants but none chosen, the product is "unavailable" only when every variant is.
+  const unavailable = needsVariant
+    ? !!product && !isProductAvailable(product)
+    : isOutOfStock || !isPurchasable;
   const effectivePreorderEnabled =
     selectedVariant?.preorderEnabled ?? product?.preorderEnabled ?? false;
   const isPreorderEligible = isOutOfStock && effectivePreorderEnabled;
@@ -198,8 +217,9 @@ export default function ProductPage() {
 
   function handleAddToCart() {
     if (!product || !marketplaceId) return;
-    const selectedVariant =
-      product.variants.find((v) => v.id === selectedVariantId) ?? null;
+    // Defence in depth: the button is disabled in both cases.
+    if (needsVariant) return;
+    if (selectedVariant && !isVariantAvailable(selectedVariant)) return;
     const variantLabel = selectedVariant
       ? [
           selectedVariant.option1,
@@ -246,22 +266,52 @@ export default function ProductPage() {
     );
   }
 
-  if (isError || !product) {
+  const notFound =
+    (isError &&
+      isAxiosError(error) &&
+      [400, 404].includes(error.response?.status ?? 0)) ||
+    (!isError && !product);
+  if (notFound) {
     return (
-      <div className="min-h-[60vh] flex items-center justify-center">
-        <p className="text-danger text-sm">Product not found.</p>
+      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 px-4 text-center">
+        <h1 className="text-lg font-semibold text-foreground">
+          Product not found
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          It may have been removed or is no longer available.
+        </p>
+        <a
+          href="/browse"
+          className="text-sm text-link underline underline-offset-2"
+        >
+          Browse products
+        </a>
       </div>
     );
   }
 
-  const thumbnailUrl = product.thumbnailUrl ?? product.images?.[0]?.imageUrl;
+  if (isError || !product) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-24">
+        <ErrorState
+          title="We couldn't load this product"
+          onRetry={() => void refetch()}
+          retrying={isFetching}
+        />
+      </div>
+    );
+  }
+
   const hasVariants = product.variants.length > 0;
   const price = selectedVariant?.price ?? product.price;
   const currency = product.currency?.toUpperCase() ?? "USD";
   const promo = product.activePromotion;
+  // A selected variant carries its own compare-at price.
+  const compareAtPrice = selectedVariant
+    ? selectedVariant.compareAtPrice
+    : product.compareAtPrice;
   const showStrikethrough =
-    !!promo ||
-    (product.compareAtPrice != null && product.compareAtPrice > product.price);
+    compareAtPrice != null && (!!promo || compareAtPrice > price);
   const saleLabel =
     promo?.percentOff != null
       ? `-${Math.round(promo.percentOff)}%`
@@ -301,7 +351,14 @@ export default function ProductPage() {
       <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 py-10">
         {/* Back link */}
         <motion.a
-          href="/"
+          href="/browse"
+          onClick={(e) => {
+            const last = sessionStorage.getItem(LAST_BROWSE_URL_KEY);
+            if (last) {
+              e.preventDefault();
+              router.push(last);
+            }
+          }}
           variants={fadeIn}
           initial="hidden"
           animate="visible"
@@ -317,21 +374,12 @@ export default function ProductPage() {
           animate="visible"
           className="grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-12"
         >
-          {/* Product image */}
-          <div className="rounded-xl border border-border bg-surface overflow-hidden aspect-square flex items-center justify-center">
-            {thumbnailUrl ? (
-              <img
-                src={thumbnailUrl}
-                alt={product.name}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="flex flex-col items-center gap-3 text-muted-foreground">
-                <Package className="w-16 h-16" />
-                <span className="text-xs">No image</span>
-              </div>
-            )}
-          </div>
+          {/* Product images */}
+          <ProductGallery
+            name={product.name}
+            thumbnailUrl={product.thumbnailUrl}
+            images={product.images ?? []}
+          />
 
           {/* Product details */}
           <div className="flex flex-col gap-5">
@@ -362,9 +410,9 @@ export default function ProductPage() {
                     ? formatMoney(price, currency)
                     : "—"}
                 </p>
-                {showStrikethrough && product.compareAtPrice != null && (
+                {showStrikethrough && compareAtPrice != null && (
                   <p className="text-sm font-medium text-muted-foreground line-through">
-                    {formatMoney(product.compareAtPrice, currency)}
+                    {formatMoney(compareAtPrice, currency)}
                   </p>
                 )}
                 {saleLabel && (
@@ -391,39 +439,59 @@ export default function ProductPage() {
             {/* Variant selector */}
             {hasVariants && (
               <div className="flex flex-col gap-2">
-                <p className="text-xs font-semibold text-muted-foreground">
+                <p
+                  id="variant-label"
+                  className="text-xs font-semibold text-muted-foreground"
+                >
                   Variant
                 </p>
-                <div className="flex flex-wrap gap-2">
+                <div
+                  role="radiogroup"
+                  aria-labelledby="variant-label"
+                  className="flex flex-wrap gap-2"
+                >
                   {product.variants.map((v) => {
-                    const label = buildVariantLabel(v);
-                    const outOfVariant = v.stock === 0;
+                    const label =
+                      v.variantTitle || buildVariantLabel(v) || "Default";
+                    const soldOut = !isVariantAvailable(v);
                     const isSelected = selectedVariantId === v.id;
                     return (
                       <button
                         key={v.id}
-                        onClick={() =>
-                          setSelectedVariantId(isSelected ? null : v.id)
-                        }
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        aria-label={soldOut ? `${label} (sold out)` : label}
+                        // A sold-out variant stays selectable so shoppers can ask to be
+                        // notified for it; it never reaches the add-to-cart action.
+                        onClick={() => setVariantParam(v.id)}
                         className={[
-                          "px-3 py-1.5 rounded-xl text-sm font-medium border transition-all",
+                          "px-3 py-1.5 rounded-xl text-sm font-medium border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           isSelected
                             ? "border-primary/40 bg-primary/10 text-link"
-                            : outOfVariant
-                              ? "border-border bg-surface text-muted-foreground cursor-pointer"
+                            : soldOut
+                              ? "border-border bg-surface text-muted-foreground line-through"
                               : "border-input bg-surface text-foreground hover:border-input hover:bg-muted",
                         ].join(" ")}
                       >
-                        {label || `Variant ${v.id}`}
-                        {outOfVariant && (
-                          <span className="ml-1.5 text-muted-foreground text-xs">
-                            (OOS)
+                        {label}
+                        {soldOut && (
+                          <span className="ml-1.5 text-muted-foreground text-xs no-underline">
+                            Sold out
                           </span>
                         )}
                       </button>
                     );
                   })}
                 </div>
+                {needsVariant && availableVariants.length > 0 && (
+                  <p
+                    className="text-xs text-muted-foreground"
+                    aria-live="polite"
+                  >
+                    Choose a variant to add it to your cart.
+                  </p>
+                )}
               </div>
             )}
 
@@ -482,10 +550,12 @@ export default function ProductPage() {
                   <button
                     type="button"
                     onClick={handleAddToCart}
-                    className="flex-1 flex items-center justify-center gap-2 py-3 rounded-full bg-primary hover:bg-primary-hover text-primary-foreground font-semibold text-sm transition-colors"
+                    disabled={needsVariant}
+                    aria-disabled={needsVariant}
+                    className="flex-1 flex items-center justify-center gap-2 py-3 rounded-full bg-primary hover:bg-primary-hover text-primary-foreground font-semibold text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <ShoppingCart className="w-4 h-4" />
-                    {"Add to cart"}
+                    {needsVariant ? "Select a variant" : "Add to cart"}
                   </button>
                   <button
                     type="button"
@@ -539,7 +609,7 @@ export default function ProductPage() {
                 <div className="rounded-xl border border-border bg-surface p-4 text-center">
                   <p className="text-muted-foreground text-sm mb-2">
                     <a
-                      href="/login"
+                      href={loginUrlFor(`/products/${productId}`)}
                       className="text-link hover:text-link underline underline-offset-2"
                     >
                       Sign in
@@ -595,6 +665,14 @@ export default function ProductPage() {
               ))}
           </motion.div>
         )}
+      </div>
+
+      <div className="relative z-10 mx-auto max-w-5xl px-4 sm:px-6">
+        <SimilarProducts
+          marketplaceId={marketplaceId}
+          productId={product.id}
+          currency={currency}
+        />
       </div>
 
       <div className="relative z-10 mx-auto max-w-6xl">

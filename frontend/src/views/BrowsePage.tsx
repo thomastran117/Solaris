@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useSetSearchParams } from "../components/navigation/useSetSearchParams";
@@ -26,6 +26,7 @@ import {
   parseCatalogUrlParams,
 } from "../lib/catalogParams";
 import { catalogKeys } from "../api/keys";
+import { LAST_BROWSE_URL_KEY } from "../lib/routes";
 import {
   CATALOG_SORT_OPTIONS,
   selectedCatalogSortIndex,
@@ -79,6 +80,15 @@ export default function BrowsePage() {
   } = urlParams;
 
   const [mobileFacetsOpen, setMobileFacetsOpen] = useState(false);
+
+  // Remember these results so a product page's "Back to catalogue" returns here.
+  useEffect(() => {
+    const qs = searchParams.toString();
+    sessionStorage.setItem(
+      LAST_BROWSE_URL_KEY,
+      qs ? `/browse?${qs}` : "/browse"
+    );
+  }, [searchParams]);
 
   const facetSelection: FacetSelection = {
     category: categoryParam,

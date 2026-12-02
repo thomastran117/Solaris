@@ -30,6 +30,8 @@ export const catalogKeys = {
 export const productKeys = {
   detail: (mp: string | null, productId: string | undefined) =>
     ["product", mp, productId] as const,
+  similar: (mp: string | null, productId: string | undefined) =>
+    ["product", mp, productId, "similar"] as const,
 };
 
 export const companyKeys = {
