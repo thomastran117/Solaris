@@ -93,7 +93,7 @@ class SearchReindexServiceImplTest {
         order.verify(versionManager).writeTo(eq("products_v2"), any());
         order.verify(versionManager).completeRollover(products);
         order.verify(outboxRepository).findAggregateIdsChangedSince(eq(SearchIndexOutbox.PRODUCT), any());
-        order.verify(indexingService).syncProducts(List.of(P2));
+        order.verify(indexingService).syncProductsOrDefer(List.of(P2));
         order.verify(versionManager).completeRollover(bundles);
 
         ReindexJobResponse done = lastSavedJob();
@@ -117,6 +117,49 @@ class SearchReindexServiceImplTest {
         assertThat(failed.status()).isEqualTo(ReindexJobResponse.FAILED);
         assertThat(failed.error()).isEqualTo("bulk rejected");
         verify(cacheService).unlock(SearchReindexServiceImpl.LOCK_KEY, started.jobId().toString());
+    }
+
+    @Test
+    void failureAfterTheAliasSwapped_keepsTheLiveIndex_stillReplays_andMarksFailed() throws Exception {
+        doThrow(new IndexVersionManager.AliasSwappedException("version row not saved", new RuntimeException()))
+                .when(versionManager).completeRollover(products);
+        when(outboxRepository.findAggregateIdsChangedSince(eq(SearchIndexOutbox.PRODUCT), any(Instant.class)))
+                .thenReturn(List.of(P1));
+
+        service.start();
+
+        verify(versionManager, never()).abandonRollover(any());
+        verify(indexingService).syncProductsOrDefer(List.of(P1));
+        verify(versionManager, never()).beginRollover("bundles");
+        ReindexJobResponse failed = lastSavedJob();
+        assertThat(failed.status()).isEqualTo(ReindexJobResponse.FAILED);
+        assertThat(failed.documents()).isEqualTo(Map.of("products", 2));
+        assertThat(failed.replayed()).isEqualTo(1);
+    }
+
+    @Test
+    void preSwapCompleteFailure_abandonsTheNewIndex() throws Exception {
+        doThrow(new RuntimeException("alias swap failed")).when(versionManager).completeRollover(products);
+
+        service.start();
+
+        verify(versionManager).abandonRollover(products);
+        assertThat(lastSavedJob().status()).isEqualTo(ReindexJobResponse.FAILED);
+    }
+
+    @Test
+    void replayFailures_areDeferredToRetry_andTheJobStillCompletes() throws Exception {
+        when(outboxRepository.findAggregateIdsChangedSince(eq(SearchIndexOutbox.PRODUCT), any(Instant.class)))
+                .thenReturn(List.of(P1, P2));
+        when(indexingService.syncProductsOrDefer(List.of(P1, P2))).thenReturn(2);
+
+        service.start();
+
+        verify(versionManager).completeRollover(bundles);
+        ReindexJobResponse done = lastSavedJob();
+        assertThat(done.status()).isEqualTo(ReindexJobResponse.COMPLETED);
+        assertThat(done.replayed()).isEqualTo(2);
+        assertThat(done.deferred()).isEqualTo(2);
     }
 
     @Test
@@ -144,7 +187,7 @@ class SearchReindexServiceImplTest {
     void status_readsJobFromCache_orThrowsNotFound() throws Exception {
         UUID jobId = TestIds.uuid(9);
         ReindexJobResponse job = new ReindexJobResponse(jobId, ReindexJobResponse.RUNNING, "ROLLOVER",
-                Instant.parse("2026-12-01T00:00:00Z"), null, Map.of(), 0, null);
+                Instant.parse("2026-12-01T00:00:00Z"), null, Map.of(), 0, 0, null);
         when(cacheService.get(SearchReindexServiceImpl.JOB_KEY_PREFIX + jobId))
                 .thenReturn(objectMapper.writeValueAsString(job));
 

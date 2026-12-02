@@ -12,7 +12,9 @@ import java.util.UUID;
  *                  (index versioning disabled: documents re-queued into the live index)
  * @param documents documents written per index during the rebuild
  * @param replayed  aggregates re-synced after the swap because they changed during the rebuild
- * @param error     failure reason when {@code status=FAILED}; the previous index keeps serving
+ * @param deferred  replayed aggregates whose sync failed and were queued in {@code indexing_failures}
+ *                  for the retry scheduler (listed by {@code GET /admin/search/failures})
+ * @param error     failure reason when {@code status=FAILED}
  */
 public record ReindexJobResponse(
         UUID jobId,
@@ -22,6 +24,7 @@ public record ReindexJobResponse(
         Instant finishedAt,
         Map<String, Integer> documents,
         int replayed,
+        int deferred,
         String error
 ) {
     public static final String RUNNING = "RUNNING";

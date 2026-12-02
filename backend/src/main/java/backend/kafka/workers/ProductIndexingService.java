@@ -385,6 +385,35 @@ public class ProductIndexingService implements ApplicationRunner {
         runRecordingFailures(batch, IndexingTask.RemoveBundle.class, this::deleteBundles);
     }
 
+    /**
+     * Like {@link #syncProducts} but never throws: on failure the ids become {@code indexing_failures}
+     * rows that {@link backend.services.impl.IndexingRetryScheduler} retries. Used by the post-swap
+     * replay, whose outbox rows were already published and so would otherwise never be re-sent.
+     *
+     * @return how many ids were deferred to the retry scheduler (0 on success)
+     */
+    public int syncProductsOrDefer(Collection<UUID> productIds) {
+        return runOrDefer(productIds, IndexingTask.IndexProduct::new, this::syncProducts);
+    }
+
+    /** Bundle counterpart of {@link #syncProductsOrDefer}. */
+    public int syncBundlesOrDefer(Collection<UUID> bundleIds) {
+        return runOrDefer(bundleIds, IndexingTask.IndexBundle::new, this::syncBundles);
+    }
+
+    private int runOrDefer(Collection<UUID> ids, java.util.function.Function<UUID, IndexingTask> toTask,
+                           Consumer<Collection<UUID>> action) {
+        if (ids.isEmpty()) return 0;
+        try {
+            action.accept(ids);
+            return 0;
+        } catch (Exception e) {
+            log.warn("[SEARCH INDEX] Sync of {} id(s) failed, deferring to retry: {}", ids.size(), e.getMessage());
+            recordFailures(ids.stream().map(toTask).toList(), e.getMessage());
+            return ids.size();
+        }
+    }
+
     private void runRecordingFailures(List<IndexingTask> batch, Class<? extends IndexingTask> type,
                                       Consumer<Collection<UUID>> action) {
         List<IndexingTask> tasks = batch.stream().filter(type::isInstance).toList();

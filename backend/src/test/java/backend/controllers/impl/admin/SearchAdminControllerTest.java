@@ -53,7 +53,7 @@ class SearchAdminControllerTest {
     void reindex_startsJob_returns202WithJob() throws Exception {
         UUID jobId = UUID.randomUUID();
         when(searchReindexService.start()).thenReturn(new ReindexJobResponse(jobId, ReindexJobResponse.RUNNING,
-                "ROLLOVER", Instant.now(), null, java.util.Map.of(), 0, null));
+                "ROLLOVER", Instant.now(), null, java.util.Map.of(), 0, 0, null));
 
         mockMvc.perform(post("/admin/search/reindex"))
                 .andExpect(status().isAccepted())
@@ -83,7 +83,7 @@ class SearchAdminControllerTest {
     void reindexStatus_returnsJob_or404() throws Exception {
         UUID jobId = UUID.randomUUID();
         when(searchReindexService.status(jobId)).thenReturn(new ReindexJobResponse(jobId, ReindexJobResponse.COMPLETED,
-                "ROLLOVER", Instant.now(), Instant.now(), java.util.Map.of("products", 3), 1, null));
+                "ROLLOVER", Instant.now(), Instant.now(), java.util.Map.of("products", 3), 1, 0, null));
         when(searchReindexService.status(org.mockito.ArgumentMatchers.argThat(id -> !jobId.equals(id))))
                 .thenThrow(new ResourceNotFoundException("nope"));
 

@@ -245,7 +245,7 @@ Public catalog results are tenant-scoped and re-checked against PostgreSQL befor
 | Endpoint | Access | Behaviour |
 | -------- | ------ | --------- |
 | `POST /admin/search/reindex` | `ADMIN`; 1 per hour globally | Starts a background rebuild of the product and bundle indexes from PostgreSQL into new versioned indexes, swapped in atomically. Returns `202` with `{jobId, status, mode, …}`; `409` while another job runs. |
-| `GET /admin/search/reindex/{jobId}` | `ADMIN` | Job status: `RUNNING`, `COMPLETED` or `FAILED`, documents written per index, aggregates replayed after the swap, and the error on failure. Kept for 24 hours. |
+| `GET /admin/search/reindex/{jobId}` | `ADMIN` | Job status: `RUNNING`, `COMPLETED` or `FAILED`, documents written per index, aggregates replayed after the swap, replayed aggregates `deferred` to the retry scheduler, and the error on failure. Kept for 24 hours. |
 | `GET /admin/search/failures?status=` | `ADMIN` | Paged `indexing_failures` rows (`PENDING` or `EXHAUSTED`), newest first. |
 | `POST /admin/search/failures/{id}/retry` | `ADMIN`; 60 per minute | Re-drives one failure; `resolved=false` puts it back in automatic retries. |
 | `POST /companies/{companyId}/products/reindex` | `MANAGE_PRODUCTS`; 1 per 10 minutes per company | Re-queues the company's products and bundles and removes its orphaned documents. Returns `202`. |

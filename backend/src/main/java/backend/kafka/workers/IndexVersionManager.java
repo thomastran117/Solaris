@@ -264,19 +264,59 @@ public class IndexVersionManager {
         }
     }
 
-    /** Step 2: atomically points the alias at the rebuilt index, then drops the old one. */
-    @Transactional
+    /**
+     * Thrown by {@link #completeRollover} once the alias may already serve the new index. The new
+     * index must then be kept: deleting it would leave the alias without a target and take search
+     * down. Every other exception from {@code completeRollover} leaves the old index serving, so the
+     * caller can safely {@link #abandonRollover abandon} the rollover.
+     */
+    public static class AliasSwappedException extends RuntimeException {
+        public AliasSwappedException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /**
+     * Step 2: atomically points the alias at the rebuilt index, records the new version, then drops
+     * the old index. If the version cannot be recorded, the alias is pointed back at the old index;
+     * if that also fails, {@link AliasSwappedException} reports that the new index is live.
+     *
+     * <p>Deliberately not {@code @Transactional}: the version row must be committed (or known to
+     * have failed) before the old index is deleted.
+     */
     public void completeRollover(Rollover rollover) {
+        String alias = rollover.alias();
         try {
             esClient.indices().refresh(r -> r.index(rollover.newIndex()));
-            esClient.indices().updateAliases(UpdateAliasesRequest.of(u -> u
-                    .actions(a -> a.remove(rem -> rem.index(rollover.oldIndex()).alias(rollover.alias())))
-                    .actions(a -> a.add(add -> add.index(rollover.newIndex()).alias(rollover.alias())))));
-            saveVersion(rollover.alias(), rollover.newVersion(), rollover.newIndex());
         } catch (Exception e) {
-            throw new RuntimeException("Alias swap failed for '" + rollover.alias() + "'", e);
-        } finally {
-            pendingIndices.remove(rollover.alias(), rollover.newIndex());
+            throw new RuntimeException("Could not refresh '" + rollover.newIndex() + "' before the alias swap", e);
+        }
+        try {
+            moveAlias(alias, rollover.oldIndex(), rollover.newIndex());
+        } catch (Exception e) {
+            // An error can still mean Elasticsearch applied the swap (e.g. a timeout after commit).
+            if (!Boolean.FALSE.equals(aliasPointsTo(alias, rollover.newIndex()))) {
+                pendingIndices.remove(alias, rollover.newIndex());
+                throw new AliasSwappedException("Alias swap for '" + alias + "' may have been applied; keeping "
+                        + rollover.newIndex() + " and " + rollover.oldIndex(), e);
+            }
+            throw new RuntimeException("Alias swap failed for '" + alias + "'", e);
+        }
+        pendingIndices.remove(alias, rollover.newIndex());
+        try {
+            saveVersion(alias, rollover.newVersion(), rollover.newIndex());
+        } catch (Exception e) {
+            try {
+                moveAlias(alias, rollover.newIndex(), rollover.oldIndex());
+            } catch (Exception restore) {
+                e.addSuppressed(restore);
+                log.error("[INDEX VERSION] '{}' now serves {} but its version could not be recorded; kept {}",
+                        alias, rollover.newIndex(), rollover.oldIndex());
+                throw new AliasSwappedException("Alias '" + alias + "' serves " + rollover.newIndex()
+                        + " but the version row could not be saved", e);
+            }
+            throw new RuntimeException("Could not record version " + rollover.newVersion() + " of '" + alias
+                    + "'; alias restored to " + rollover.oldIndex(), e);
         }
         try {
             esClient.indices().delete(d -> d.index(rollover.oldIndex()));
@@ -284,7 +324,23 @@ public class IndexVersionManager {
             // The alias already serves the new index; a leftover old index is only wasted space.
             log.warn("[INDEX VERSION] Could not delete old index '{}': {}", rollover.oldIndex(), e.getMessage());
         }
-        log.info("[INDEX VERSION] Rollover complete for '{}' — now on {}", rollover.alias(), rollover.newIndex());
+        log.info("[INDEX VERSION] Rollover complete for '{}' — now on {}", alias, rollover.newIndex());
+    }
+
+    private void moveAlias(String alias, String from, String to) throws java.io.IOException {
+        esClient.indices().updateAliases(UpdateAliasesRequest.of(u -> u
+                .actions(a -> a.remove(rem -> rem.index(from).alias(alias)))
+                .actions(a -> a.add(add -> add.index(to).alias(alias)))));
+    }
+
+    /** Whether {@code alias} currently points at {@code index}; {@code null} when that can't be determined. */
+    Boolean aliasPointsTo(String alias, String index) {
+        try {
+            return esClient.indices().getAlias(g -> g.name(alias)).result().containsKey(index);
+        } catch (Exception e) {
+            log.warn("[INDEX VERSION] Could not read alias '{}': {}", alias, e.getMessage());
+            return null;
+        }
     }
 
     /** Failure path: stops mirroring and deletes the half-built index. The alias is untouched. */

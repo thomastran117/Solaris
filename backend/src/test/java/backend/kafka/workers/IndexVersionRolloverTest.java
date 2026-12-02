@@ -6,6 +6,7 @@ import backend.models.core.IndexVersion;
 import backend.repositories.IndexVersionRepository;
 import backend.testutil.TestIds;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch.indices.UpdateAliasesRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -14,10 +15,12 @@ import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -108,6 +111,47 @@ class IndexVersionRolloverTest {
 
         manager.mirrorSave("products", List.of(new ProductDocument()));
         verify(operations, never()).save(anyList(), any(IndexCoordinates.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void completeRollover_versionSaveFails_restoresTheOldAlias_soAbandonIsSafe() throws Exception {
+        IndexVersionManager.Rollover rollover = manager.beginRollover("products");
+        when(versionRepository.save(any())).thenThrow(new RuntimeException("db down"));
+
+        assertThatThrownBy(() -> manager.completeRollover(rollover))
+                .isInstanceOf(RuntimeException.class)
+                .isNotInstanceOf(IndexVersionManager.AliasSwappedException.class);
+
+        // Swapped forward, then back; the old index is never deleted.
+        verify(esClient.indices(), Mockito.times(2)).updateAliases(any(UpdateAliasesRequest.class));
+        verify(esClient.indices(), never()).delete(any(Function.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void completeRollover_versionSaveAndRestoreFail_reportsTheNewIndexAsLive() throws Exception {
+        IndexVersionManager.Rollover rollover = manager.beginRollover("products");
+        when(versionRepository.save(any())).thenThrow(new RuntimeException("db down"));
+        when(esClient.indices().updateAliases(any(UpdateAliasesRequest.class)))
+                .thenReturn(null)
+                .thenThrow(new IOException("es down"));
+
+        assertThatThrownBy(() -> manager.completeRollover(rollover))
+                .isInstanceOf(IndexVersionManager.AliasSwappedException.class);
+        verify(esClient.indices(), never()).delete(any(Function.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void completeRollover_swapErrorWithUnknownOutcome_isNeverAbandonable() throws Exception {
+        IndexVersionManager.Rollover rollover = manager.beginRollover("products");
+        when(esClient.indices().updateAliases(any(UpdateAliasesRequest.class))).thenThrow(new IOException("timeout"));
+        when(esClient.indices().getAlias(any(Function.class))).thenThrow(new IOException("still down"));
+
+        assertThatThrownBy(() -> manager.completeRollover(rollover))
+                .isInstanceOf(IndexVersionManager.AliasSwappedException.class);
+        verify(versionRepository, never()).save(any());
     }
 
     @Test

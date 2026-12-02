@@ -24,6 +24,8 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.ToIntFunction;
 
 /**
  * Rebuilds the {@code products} and {@code bundles} indexes from PostgreSQL without downtime.
@@ -95,7 +97,7 @@ public class SearchReindexServiceImpl implements SearchReindexService {
         }
         String mode = indexVersionManager.isEnabled() ? "ROLLOVER" : "INCREMENTAL";
         ReindexJobResponse job = new ReindexJobResponse(jobId, ReindexJobResponse.RUNNING, mode,
-                Instant.now(), null, Map.of(), 0, null);
+                Instant.now(), null, Map.of(), 0, 0, null);
         save(job);
         try {
             executor.submit(() -> run(job));
@@ -118,59 +120,84 @@ public class SearchReindexServiceImpl implements SearchReindexService {
     }
 
     void run(ReindexJobResponse job) {
-        Map<String, Integer> documents = new LinkedHashMap<>();
-        int replayed = 0;
+        Progress progress = new Progress();
         try {
             if (!indexVersionManager.isEnabled()) {
                 // No versioned aliases to roll: re-queue every document into the live index.
                 indexingService.reindexAll();
             } else {
-                replayed += rebuild(ProductIndexingService.PRODUCTS_ALIAS, SearchIndexOutbox.PRODUCT, documents,
+                rebuild(ProductIndexingService.PRODUCTS_ALIAS, SearchIndexOutbox.PRODUCT, progress,
                         indexingService::forEachProductIdPage,
                         ids -> indexingService.buildProductDocuments(ids),
-                        indexingService::syncProducts);
-                replayed += rebuild(ProductIndexingService.BUNDLES_ALIAS, SearchIndexOutbox.BUNDLE, documents,
+                        indexingService::syncProductsOrDefer);
+                rebuild(ProductIndexingService.BUNDLES_ALIAS, SearchIndexOutbox.BUNDLE, progress,
                         indexingService::forEachBundleIdPage,
                         ids -> indexingService.buildBundleDocuments(ids),
-                        indexingService::syncBundles);
+                        indexingService::syncBundlesOrDefer);
             }
-            save(new ReindexJobResponse(job.jobId(), ReindexJobResponse.COMPLETED, job.mode(), job.startedAt(),
-                    Instant.now(), documents, replayed, null));
-            log.info("[SEARCH REINDEX] Job {} completed: {} document(s), {} replayed", job.jobId(), documents, replayed);
+            save(progress.toJob(job, ReindexJobResponse.COMPLETED, null));
+            log.info("[SEARCH REINDEX] Job {} completed: {} document(s), {} replayed, {} deferred to retry",
+                    job.jobId(), progress.documents, progress.replayed, progress.deferred);
         } catch (Exception e) {
             log.error("[SEARCH REINDEX] Job {} failed: {}", job.jobId(), e.getMessage(), e);
-            save(new ReindexJobResponse(job.jobId(), ReindexJobResponse.FAILED, job.mode(), job.startedAt(),
-                    Instant.now(), documents, replayed, e.getMessage()));
+            save(progress.toJob(job, ReindexJobResponse.FAILED, e.getMessage()));
         } finally {
             cacheService.unlock(LOCK_KEY, job.jobId().toString());
         }
     }
 
-    private int rebuild(String alias, String aggregateType, Map<String, Integer> documents,
-                        Consumer<Consumer<List<UUID>>> idPages,
-                        java.util.function.Function<List<UUID>, List<?>> builder,
-                        Consumer<List<UUID>> sync) {
+    private void rebuild(String alias, String aggregateType, Progress progress,
+                         Consumer<Consumer<List<UUID>>> idPages,
+                         Function<List<UUID>, List<?>> builder,
+                         ToIntFunction<List<UUID>> syncOrDefer) {
         Instant startedAt = Instant.now();
         IndexVersionManager.Rollover rollover = indexVersionManager.beginRollover(alias);
+        int[] written = {0};
         try {
-            int[] written = {0};
             idPages.accept(ids -> {
                 List<?> docs = builder.apply(ids);
                 indexVersionManager.writeTo(rollover.newIndex(), docs);
                 written[0] += docs.size();
             });
             indexVersionManager.completeRollover(rollover);
-            documents.put(alias, written[0]);
+        } catch (IndexVersionManager.AliasSwappedException e) {
+            // The new index is (or may be) serving: never delete it. Still converge it, then fail the job.
+            progress.documents.put(alias, written[0]);
+            replay(aggregateType, startedAt, progress, syncOrDefer);
+            throw e;
         } catch (RuntimeException e) {
+            // Pre-swap failure: the old index still serves, so the half-built one can go.
             indexVersionManager.abandonRollover(rollover);
             throw e;
         }
-        // Converge anything that changed while the index was being rebuilt.
-        List<UUID> changed = outboxRepository.findAggregateIdsChangedSince(aggregateType, startedAt);
+        progress.documents.put(alias, written[0]);
+        replay(aggregateType, startedAt, progress, syncOrDefer);
+    }
+
+    /**
+     * Converges anything that changed while the index was being rebuilt. Those outbox rows are
+     * already published, so a chunk that fails is persisted for the retry scheduler instead of
+     * being dropped, and the remaining chunks still run.
+     */
+    private void replay(String aggregateType, Instant since, Progress progress,
+                        ToIntFunction<List<UUID>> syncOrDefer) {
+        List<UUID> changed = outboxRepository.findAggregateIdsChangedSince(aggregateType, since);
         for (int i = 0; i < changed.size(); i += REPLAY_CHUNK) {
-            sync.accept(changed.subList(i, Math.min(i + REPLAY_CHUNK, changed.size())));
+            progress.deferred += syncOrDefer.applyAsInt(changed.subList(i, Math.min(i + REPLAY_CHUNK, changed.size())));
         }
-        return changed.size();
+        progress.replayed += changed.size();
+    }
+
+    /** Counters accumulated across both aliases, so a failed job still reports what it did. */
+    private static final class Progress {
+        final Map<String, Integer> documents = new LinkedHashMap<>();
+        int replayed;
+        int deferred;
+
+        ReindexJobResponse toJob(ReindexJobResponse job, String status, String error) {
+            return new ReindexJobResponse(job.jobId(), status, job.mode(), job.startedAt(), Instant.now(),
+                    documents, replayed, deferred, error);
+        }
     }
 
     private void save(ReindexJobResponse job) {

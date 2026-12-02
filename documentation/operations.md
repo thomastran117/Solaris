@@ -115,8 +115,8 @@ Run a full reindex after deploying a search mapping or analyzer change, after re
 
 1. `POST /admin/search/reindex` with an admin account. Note the `jobId`.
 2. Poll `GET /admin/search/reindex/{jobId}` until `status` is not `RUNNING`.
-3. On `COMPLETED`, `documents` lists what was written per index and `replayed` how many aggregates changed during the rebuild and were re-synced after the swap.
-4. On `FAILED`, the half-built index was deleted and the previous index still serves traffic. Read `error`, fix the cause and start again (the hourly rate limit applies).
+3. On `COMPLETED`, `documents` lists what was written per index and `replayed` how many aggregates changed during the rebuild and were re-synced after the swap. `deferred` counts replayed aggregates whose sync failed; they are queued in `indexing_failures` (see `GET /admin/search/failures`) and retried automatically.
+4. On `FAILED`, read `error`, fix the cause and start again (the hourly rate limit applies). A failure before the alias swap deletes the half-built index, and the previous index keeps serving. A failure after the swap never deletes the index the alias points to: if the new version row cannot be saved, the alias is moved back to the previous index; if that also fails, the error says the alias serves the new index, both indexes are kept, and the replay still runs. In that last case, check `GET _alias/products` (or `bundles`), make `index_versions` match it, and delete the unused index before the next reindex.
 
 What the job does for `products` and then `bundles`: create the next versioned index with the current settings and mapping, rebuild every document from PostgreSQL in pages while mirroring incremental writes into it, swap the alias atomically, re-sync every aggregate whose outbox row was written since the rebuild began, then delete the old index. Because documents come from PostgreSQL rather than a copy of the old index, entries for deleted rows disappear. Repeating the job is safe.
 
