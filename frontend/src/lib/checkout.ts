@@ -58,6 +58,21 @@ export function unavailableLines(
   return out;
 }
 
+/**
+ * {@link unavailableLines} for a quote query, ignoring placeholder data. While the quote for an
+ * edited cart loads, the query keeps the previous response, whose indexes refer to the old lines;
+ * mapping them onto the new cart could flag (and block) an item the shopper didn't touch.
+ */
+export function currentUnavailableLines(
+  lines: CartLine[],
+  quote: { data?: PricingQuote; isPlaceholderData: boolean }
+): Map<string, LineAvailability> {
+  return unavailableLines(
+    lines,
+    quote.isPlaceholderData ? undefined : quote.data
+  );
+}
+
 /** Shopper-facing explanation for an unavailable cart line. */
 export function unavailableMessage(a: LineAvailability): string {
   switch (a.reason) {

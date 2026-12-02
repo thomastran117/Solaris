@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders } from "../../test/renderWithProviders";
 import { OrderSummary } from "./OrderSummary";
 import type { CartLine } from "../../stores/cartSlice";
@@ -81,6 +82,49 @@ describe("OrderSummary availability", () => {
     expect(
       screen.getByText("Out of stock — remove it to continue.")
     ).toBeInTheDocument();
+  });
+});
+
+describe("OrderSummary while the quote reloads", () => {
+  it("doesn't map the previous quote's availability onto the edited cart", async () => {
+    // Line "a" is out of stock; once it's removed, index 0 means line "b".
+    mockQuote.mockResolvedValueOnce({
+      data: quote([
+        {
+          index: 0,
+          available: false,
+          availableQuantity: 0,
+          reason: "OUT_OF_STOCK",
+        },
+        { index: 1, available: true, availableQuantity: null, reason: null },
+      ]),
+    } as Awaited<ReturnType<typeof pricingApi.quote>>);
+    mockQuote.mockReturnValueOnce(new Promise(() => {}));
+
+    const a = line({ lineId: "a", name: "Desk Lamp" });
+    const b = line({ lineId: "b", productId: "p2", name: "Floor Lamp" });
+    function Cart() {
+      const [lines, setLines] = useState<CartLine[]>([a, b]);
+      return (
+        <>
+          <button type="button" onClick={() => setLines([b])}>
+            Remove lamp
+          </button>
+          <OrderSummary currency="USD" lines={lines} />
+        </>
+      );
+    }
+    renderWithProviders(<Cart />);
+    expect(
+      await screen.findByText("Out of stock — remove it to continue.")
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove lamp" }));
+
+    expect(mockQuote).toHaveBeenCalledTimes(2);
+    expect(
+      screen.queryByText("Out of stock — remove it to continue.")
+    ).not.toBeInTheDocument();
   });
 });
 

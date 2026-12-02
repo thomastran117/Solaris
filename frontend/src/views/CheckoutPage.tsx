@@ -38,7 +38,7 @@ import { useCheckoutSubmit } from "../hooks/useCheckoutSubmit";
 import {
   buildOrderRequest,
   singleCompanyId,
-  unavailableLines,
+  currentUnavailableLines,
 } from "../lib/checkout";
 import {
   clearCheckoutDraft,
@@ -196,7 +196,7 @@ function DetailsStep() {
   // reports as unorderable (sold out, no longer purchasable) block continuing; order creation
   // still re-checks stock atomically.
   const quote = useCartQuote(lines, currency ?? "", couponCode, destination);
-  const blockedLines = unavailableLines(lines, quote.data);
+  const blockedLines = currentUnavailableLines(lines, quote);
 
   // `target` lets the step-up resume submit the currency it saved, before the
   // URL (and so this render's `currency`) has caught up.

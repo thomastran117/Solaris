@@ -6,7 +6,7 @@ import { pricingApi } from "../../api/pricing";
 import { cartSubtotal, lineTotal, type CartLine } from "../../stores/cartSlice";
 import {
   toQuoteItems,
-  unavailableLines,
+  currentUnavailableLines,
   unavailableMessage,
 } from "../../lib/checkout";
 import { formatMoney } from "../../lib/format";
@@ -111,7 +111,7 @@ export function OrderSummary({
     lines.filter((l) => l.kind === "product")
   );
   const q = quote.data;
-  const unavailable = unavailableLines(lines, q);
+  const unavailable = currentUnavailableLines(lines, quote);
   const money = (n: number) => formatMoney(n, currency);
   const total = (q ? q.finalTotal : productSubtotal) + kitEstimate;
 
