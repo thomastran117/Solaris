@@ -32,6 +32,14 @@ public record CatalogSort(boolean relevance, List<SortOptions> esSorts, Sort jpa
     public static final String RELEVANCE = "relevance";
     public static final String DEFAULT_FIELD = "createdAt";
 
+    /**
+     * Values the public catalog endpoints accept for {@code sort}; anything else is a 400, so a
+     * typo is reported instead of silently returning relevance order. {@link #resolve} itself stays
+     * lenient for internal callers.
+     */
+    public static final String ALLOWED_PATTERN = "^(relevance|createdAt|price|stock|name)$";
+    public static final String ALLOWED_MESSAGE = "sort must be one of relevance, createdAt, price, stock, name";
+
     /** Accepted field sorts → ES field name and the type used when the field is unmapped. */
     private static final Map<String, EsField> FIELDS = Map.of(
             "createdAt", new EsField("createdAt", FieldType.Date),

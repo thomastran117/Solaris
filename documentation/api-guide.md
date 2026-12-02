@@ -227,7 +227,20 @@ curl "http://localhost:8090/api/marketplaces/$MARKETPLACE_ID/catalog/products?q=
 | `stock`               | On-hand stock; products without tracked stock sort last                                              |
 | `name`                | Product name                                                                                         |
 
-Any other value that passes the `^[a-zA-Z.]+$` format check is treated as `relevance`; values that fail it return `400`. Field sorts use the search score as a tie-breaker. When Elasticsearch is unavailable, a company catalog request without filters falls back to a PostgreSQL listing ordered by the chosen field, or by `createdAt` for `relevance`. Filtered company requests and all marketplace requests return `503`.
+Any other `sort` value returns `400 VALIDATION_ERROR`. Field sorts use the search score as a tie-breaker.
+
+Both catalog searches also accept:
+
+| Parameter | Rule |
+| --------- | ---- |
+| `minPrice`, `maxPrice` | Decimal and `>= 0`. A non-number returns `400 INVALID_PARAM`; a negative value returns `400 VALIDATION_ERROR`; `minPrice > maxPrice` returns `400`. |
+| `inStock` | `true` keeps only products that can be bought now: purchasable, and with stock (or untracked stock, or backorder) on the product or on at least one purchasable variant. Documents indexed before this flag existed are excluded until a reindex. |
+
+`GET /marketplaces/{marketplaceId}/catalog/products/{productId}/similar?limit=1..20` (default 8) returns recommendations for a public product page: the vendor's similar products (manual relationships, pre-computed similarity, search, then featured products), restricted to listings visible on the same marketplace. It returns `404` when the source is not an `ACTIVE` listing of that marketplace.
+
+Marketplace product responses include `listed` (`false` for products hidden from browse but buyable by direct link), `preorderEnabled` and `preorderExpectedDate`. Each variant carries its own `price`, `compareAtPrice`, `stock`, `purchasable` and pre-order fields.
+
+`POST /pricing/quote` returns an `availability` entry per request line: `{index, available, availableQuantity, reason}` with `reason` one of `NOT_PURCHASABLE`, `VARIANT_REQUIRED`, `OUT_OF_STOCK` or `INSUFFICIENT_STOCK`. Stock is checked against the combined quantity of identical product and variant lines, as order creation merges them. A sold-out line counts as available when backorder is enabled, or when pre-order is enabled on the item and the company has pre-orders switched on. It is advisory; order creation re-checks stock atomically. Like order creation, the quote accepts `ACTIVE` products that are hidden (`listed=false`). When Elasticsearch is unavailable, a company catalog request without filters falls back to a PostgreSQL listing ordered by the chosen field, or by `createdAt` for `relevance`. Filtered company requests and all marketplace requests return `503`.
 
 The company product listing, `GET /companies/{companyId}/products`, defaults to `sort=createdAt`. It reads PostgreSQL directly unless a free-text `q` is supplied, so products are visible immediately after they are written.
 

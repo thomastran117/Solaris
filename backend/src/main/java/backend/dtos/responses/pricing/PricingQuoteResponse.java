@@ -20,5 +20,7 @@ public record PricingQuoteResponse(
         TaxSource taxSource,
         BigDecimal finalTotal,
         String currency,
-        List<String> warnings
+        List<String> warnings,
+        /** One entry per request line, in request order — see {@link LineAvailabilityResponse}. */
+        List<LineAvailabilityResponse> availability
 ) {}

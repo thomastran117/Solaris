@@ -7,6 +7,7 @@ import org.springframework.transaction.annotation.Transactional;
 import backend.dtos.requests.pricing.PricingQuoteRequest;
 import backend.dtos.requests.pricing.PricingQuoteRequest.Item;
 import backend.dtos.responses.pricing.AppliedPromotionResponse;
+import backend.dtos.responses.pricing.LineAvailabilityResponse;
 import backend.dtos.responses.pricing.LineBreakdownResponse;
 import backend.dtos.responses.pricing.PricingQuoteResponse;
 import backend.exceptions.http.BadRequestException;
@@ -31,8 +32,10 @@ import backend.services.pricing.TaxDestination;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Service
@@ -64,7 +67,13 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
             throw new BadRequestException("items must contain at least one line");
         }
 
-        List<CartLine> cartLines = new ArrayList<>(request.getItems().size());
+        int lineCount = request.getItems().size();
+        List<CartLine> cartLines = new ArrayList<>(lineCount);
+        LineAvailabilityResponse[] availability = new LineAvailabilityResponse[lineCount];
+        // Stock is checked against the combined demand of identical product+variant lines, the same
+        // way order creation merges them before reserving stock.
+        List<StockCheck> stockChecks = new ArrayList<>();
+        Map<LineKey, Integer> demand = new HashMap<>();
         for (int i = 0; i < request.getItems().size(); i++) {
             Item item = request.getItems().get(i);
 
@@ -82,11 +91,15 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                         bundle.getPrice(),
                         bundle.getCompany().getId(),
                         bundle.getId()));
+                // Bundle stock depends on every component; order creation checks it atomically.
+                availability[i] = LineAvailabilityResponse.ok(i);
             } else {
                 Product product = productRepository.findById(item.getProductId())
                         .orElseThrow(() -> new ResourceNotFoundException("Product not found: " + item.getProductId()));
 
-                if (product.getStatus() != ProductStatus.ACTIVE || !product.isListed()) {
+                // Same rule as order creation: ACTIVE is required, but a hidden (listed=false)
+                // product stays purchasable by direct link, so it must be quotable too.
+                if (product.getStatus() != ProductStatus.ACTIVE) {
                     throw new BadRequestException("Product " + item.getProductId() + " is not available for purchase");
                 }
 
@@ -96,8 +109,26 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                     ProductVariant variant = variantRepository.findByIdAndProductId(variantId, product.getId())
                             .orElseThrow(() -> new ResourceNotFoundException("Variant not found: " + variantId));
                     unitPrice = variant.getPrice();
+                    if (!product.isPurchasable() || !variant.isPurchasable()) {
+                        availability[i] = LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.NOT_PURCHASABLE);
+                    } else {
+                        LineKey key = new LineKey(product.getId(), variantId);
+                        demand.merge(key, item.getQuantity(), Integer::sum);
+                        stockChecks.add(new StockCheck(i, key, variant.getStock(),
+                                oversellAllowed(variant.isBackorderEnabled(), variant.isPreorderEnabled(), product)));
+                    }
                 } else {
                     unitPrice = product.getPrice();
+                    if (!product.isPurchasable()) {
+                        availability[i] = LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.NOT_PURCHASABLE);
+                    } else if (variantRepository.existsByProductId(product.getId())) {
+                        availability[i] = LineAvailabilityResponse.unavailable(i, LineAvailabilityResponse.VARIANT_REQUIRED);
+                    } else {
+                        LineKey key = new LineKey(product.getId(), null);
+                        demand.merge(key, item.getQuantity(), Integer::sum);
+                        stockChecks.add(new StockCheck(i, key, product.getStock(),
+                                oversellAllowed(product.isBackorderEnabled(), product.isPreorderEnabled(), product)));
+                    }
                 }
                 cartLines.add(new CartLine(
                         i,
@@ -108,6 +139,11 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                         product.getCompany().getId(),
                         null));
             }
+        }
+
+        for (StockCheck check : stockChecks) {
+            availability[check.index()] = stockAvailability(check.index(), demand.get(check.key()),
+                    check.stock(), check.oversellAllowed());
         }
 
         Set<UUID> segmentIds = userId != null
@@ -133,10 +169,32 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                 destination);
 
         PricingResult result = pricingEngine.quote(ctx);
-        return toResponse(result, currency);
+        return toResponse(result, currency, List.of(availability));
     }
 
-    private PricingQuoteResponse toResponse(PricingResult r, String currency) {
+    private record LineKey(UUID productId, UUID variantId) {}
+
+    private record StockCheck(int index, LineKey key, Integer stock, boolean oversellAllowed) {}
+
+    /**
+     * Mirrors order creation: backorder always lets a sold-out line through, pre-order only when the
+     * company has pre-orders switched on as well.
+     */
+    private static boolean oversellAllowed(boolean backorderEnabled, boolean preorderEnabled, Product product) {
+        return backorderEnabled || (preorderEnabled && product.getCompany().isPreordersEnabled());
+    }
+
+    /** Null stock = untracked; {@code quantity} is the combined demand for the product+variant. */
+    static LineAvailabilityResponse stockAvailability(int index, int quantity, Integer stock, boolean oversellAllowed) {
+        if (stock == null || oversellAllowed || stock >= quantity) {
+            return LineAvailabilityResponse.ok(index);
+        }
+        return stock > 0
+                ? new LineAvailabilityResponse(index, false, stock, LineAvailabilityResponse.INSUFFICIENT_STOCK)
+                : new LineAvailabilityResponse(index, false, 0, LineAvailabilityResponse.OUT_OF_STOCK);
+    }
+
+    private PricingQuoteResponse toResponse(PricingResult r, String currency, List<LineAvailabilityResponse> availability) {
         List<LineBreakdownResponse> lines = new ArrayList<>(r.lines().size());
         for (LineBreakdown lb : r.lines()) {
             lines.add(new LineBreakdownResponse(
@@ -170,6 +228,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                 r.taxSource(),
                 r.finalTotal(),
                 currency,
-                r.warnings());
+                r.warnings(),
+                availability);
     }
 }

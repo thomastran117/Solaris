@@ -6,6 +6,7 @@ import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.product.CatalogSearchResponse;
 import backend.dtos.responses.product.MarketplaceCatalogProductResponse;
 import backend.dtos.responses.product.ProductComparisonResponse;
+import backend.dtos.responses.product.SimilarProductResponse;
 import backend.dtos.responses.product.VendorStorefrontResponse;
 import backend.events.activity.ActivityType;
 import backend.events.activity.UserActivityEvent;
@@ -17,6 +18,8 @@ import backend.services.intf.products.ProductFeedService;
 import backend.services.intf.products.ProductService;
 
 import jakarta.servlet.http.HttpServletRequest;
+import backend.services.impl.products.CatalogSort;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Pattern;
@@ -111,18 +114,19 @@ public class MarketplaceCatalogController {
             @RequestParam(required = false) @Size(max = 200) String q,
             @RequestParam(required = false) @Size(max = 100) String category,
             @RequestParam(required = false) @Size(max = 100) String brand,
-            @RequestParam(required = false) BigDecimal minPrice,
-            @RequestParam(required = false) BigDecimal maxPrice,
+            @RequestParam(required = false) @DecimalMin(value = "0", message = "minPrice must not be negative") BigDecimal minPrice,
+            @RequestParam(required = false) @DecimalMin(value = "0", message = "maxPrice must not be negative") BigDecimal maxPrice,
             @RequestParam(required = false) Boolean featured,
             @RequestParam(required = false) UUID vendorId,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(50) int size,
-            @RequestParam(defaultValue = "relevance") @Pattern(regexp = "^[a-zA-Z.]+$", message = "Invalid sort field") String sort,
-            @RequestParam(defaultValue = "desc") @Pattern(regexp = "^(?i)(asc|desc)$", message = "Direction must be asc or desc") String direction) {
+            @RequestParam(defaultValue = "relevance") @Pattern(regexp = CatalogSort.ALLOWED_PATTERN, message = CatalogSort.ALLOWED_MESSAGE) String sort,
+            @RequestParam(defaultValue = "desc") @Pattern(regexp = "^(?i)(asc|desc)$", message = "Direction must be asc or desc") String direction,
+            @RequestParam(required = false) Boolean inStock) {
         try {
             return ResponseEntity.ok(productService.searchMarketplaceCatalog(
                     marketplaceId, q, category, brand, minPrice, maxPrice,
-                    featured, vendorId, page, size, sort, direction));
+                    featured, vendorId, page, size, sort, direction, inStock));
         } catch (AppHttpException e) {
             throw e;
         } catch (Exception e) {
@@ -149,6 +153,20 @@ public class MarketplaceCatalogController {
             @PathVariable UUID productId) {
         try {
             return ResponseEntity.ok(productService.getMarketplaceProduct(marketplaceId, productId));
+        } catch (AppHttpException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new InternalServerErrorException();
+        }
+    }
+
+    @GetMapping("/products/{productId}/similar")
+    public ResponseEntity<List<SimilarProductResponse>> getSimilarProducts(
+            @PathVariable UUID marketplaceId,
+            @PathVariable UUID productId,
+            @RequestParam(defaultValue = "8") @Min(1) @Max(20) int limit) {
+        try {
+            return ResponseEntity.ok(productService.getMarketplaceSimilarProducts(marketplaceId, productId, limit));
         } catch (AppHttpException e) {
             throw e;
         } catch (Exception e) {

@@ -49,7 +49,7 @@ class CompanyCatalogControllerTest {
     @Test
     void searchCatalog_returns200WithResults() throws Exception {
         when(productService.searchCompanyCatalog(eq(COMPANY_ID), any(), any(), any(),
-                any(), any(), anyInt(), anyInt(), any(), any()))
+                any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(makeCatalogResponse());
 
         mockMvc.perform(get("/companies/" + COMPANY_ID + "/catalog/search"))
@@ -60,7 +60,7 @@ class CompanyCatalogControllerTest {
     @Test
     void searchCatalog_passesAllFiltersToService() throws Exception {
         when(productService.searchCompanyCatalog(any(), any(), any(), any(),
-                any(), any(), anyInt(), anyInt(), any(), any()))
+                any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(makeCatalogResponse());
 
         mockMvc.perform(get("/companies/" + COMPANY_ID + "/catalog/search")
@@ -85,13 +85,14 @@ class CompanyCatalogControllerTest {
                 eq(1),
                 eq(10),
                 eq("name"),
-                eq("asc"));
+                eq("asc"),
+                isNull());
     }
 
     @Test
     void searchCatalog_defaultPaginationParams_passedToService() throws Exception {
         when(productService.searchCompanyCatalog(any(), any(), any(), any(),
-                any(), any(), anyInt(), anyInt(), any(), any()))
+                any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(makeCatalogResponse());
 
         mockMvc.perform(get("/companies/" + COMPANY_ID + "/catalog/search"))
@@ -100,13 +101,13 @@ class CompanyCatalogControllerTest {
         verify(productService).searchCompanyCatalog(
                 eq(COMPANY_ID), isNull(), isNull(), isNull(),
                 isNull(), isNull(),
-                eq(0), eq(20), eq("relevance"), eq("desc"));
+                eq(0), eq(20), eq("relevance"), eq("desc"), isNull());
     }
 
     @Test
     void searchCatalog_nullableFilters_passedAsNull() throws Exception {
         when(productService.searchCompanyCatalog(any(), any(), any(), any(),
-                any(), any(), anyInt(), anyInt(), any(), any()))
+                any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenReturn(makeCatalogResponse());
 
         mockMvc.perform(get("/companies/" + COMPANY_ID + "/catalog/search")
@@ -116,13 +117,13 @@ class CompanyCatalogControllerTest {
         verify(productService).searchCompanyCatalog(
                 eq(COMPANY_ID), eq("shoes"),
                 isNull(), isNull(), isNull(), isNull(),
-                anyInt(), anyInt(), any(), any());
+                anyInt(), anyInt(), any(), any(), any());
     }
 
     @Test
     void searchCatalog_serviceThrowsAppHttpException_propagates404() throws Exception {
         when(productService.searchCompanyCatalog(any(), any(), any(), any(),
-                any(), any(), anyInt(), anyInt(), any(), any()))
+                any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenThrow(new ResourceNotFoundException("Company not found"));
 
         mockMvc.perform(get("/companies/" + COMPANY_ID + "/catalog/search"))
@@ -132,7 +133,7 @@ class CompanyCatalogControllerTest {
     @Test
     void searchCatalog_unexpectedServiceException_returns500() throws Exception {
         when(productService.searchCompanyCatalog(any(), any(), any(), any(),
-                any(), any(), anyInt(), anyInt(), any(), any()))
+                any(), any(), anyInt(), anyInt(), any(), any(), any()))
                 .thenThrow(new RuntimeException("ES cluster down"));
 
         mockMvc.perform(get("/companies/" + COMPANY_ID + "/catalog/search"))
