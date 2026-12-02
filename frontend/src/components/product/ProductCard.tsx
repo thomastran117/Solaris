@@ -25,11 +25,11 @@ export default function ProductCard({ product, variants }: Props) {
   const [saveOpen, setSaveOpen] = useState(false);
 
   const thumbnailUrl = product.thumbnailUrl ?? product.images?.[0]?.imageUrl;
+  // Purchasable variants with different prices show the cheapest as "From …"; otherwise the
+  // single selling price (the variant's, or the product's when it has none).
   const range = priceRange(product);
-  // Variants with different prices show the cheapest as "From …"; the product price is
-  // otherwise the single selling price.
   const hasPriceRange = range.max > range.min;
-  const price = hasPriceRange ? range.min : product.price;
+  const price = range.min;
   const available = isProductAvailable(product);
   const currency = product.currency?.toUpperCase() ?? "USD";
   const promo = product.activePromotion;

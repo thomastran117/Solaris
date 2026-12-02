@@ -20,5 +20,7 @@ public record ProductVariantResponse(
         String variantTitle,
         int displayOrder,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        /** True when the variant may be ordered beyond its stock (storefront keeps it buyable). */
+        boolean backorderEnabled
 ) {}

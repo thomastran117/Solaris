@@ -41,7 +41,12 @@ public class MarketplaceCatalogProductResponse {
      * renders them with robots noindex and without structured data.
      */
     private boolean listed;
-    /** Product-level pre-order; variants carry their own flags. */
+    /**
+     * Product-level pre-order, true only while the company also accepts pre-orders (the rule order
+     * creation applies). Variants carry their own flags, masked the same way.
+     */
     private boolean preorderEnabled;
     private Instant preorderExpectedDate;
+    /** True when the product may be ordered beyond its stock, so it stays buyable when sold out. */
+    private boolean backorderEnabled;
 }

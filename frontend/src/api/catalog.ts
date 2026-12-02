@@ -73,8 +73,11 @@ export interface CatalogProduct {
   purchasable: boolean;
   /** False for products hidden from browse/search (still buyable by direct link). */
   listed: boolean;
+  /** True only while the company also accepts pre-orders, as order creation requires. */
   preorderEnabled: boolean;
   preorderExpectedDate: string | null;
+  /** May be ordered beyond its stock, so it stays buyable when sold out. */
+  backorderEnabled?: boolean;
   createdAt: string;
   updatedAt: string;
   activePromotion: ActivePromotionSummary | null;

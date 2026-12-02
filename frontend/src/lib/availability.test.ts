@@ -97,6 +97,12 @@ describe("isProductAvailable", () => {
     ).toBe(false);
     expect(isProductAvailable(product({ purchasable: false }))).toBe(false);
   });
+
+  it("keeps a sold-out product with backorder buyable", () => {
+    expect(
+      isProductAvailable(product({ stock: 0, backorderEnabled: true }))
+    ).toBe(true);
+  });
 });
 
 describe("priceRange", () => {
@@ -109,5 +115,30 @@ describe("priceRange", () => {
         })
       )
     ).toEqual({ min: 8, max: 12 });
+  });
+
+  it("ignores variants that cannot be bought", () => {
+    expect(
+      priceRange(
+        product({
+          price: 50,
+          variants: [
+            variant({ price: 5, purchasable: false }),
+            variant({ id: "v2", price: 100 }),
+          ],
+        })
+      )
+    ).toEqual({ min: 100, max: 100 });
+  });
+
+  it("falls back to the product price when no variant is purchasable", () => {
+    expect(
+      priceRange(
+        product({
+          price: 50,
+          variants: [variant({ price: 5, purchasable: false })],
+        })
+      )
+    ).toEqual({ min: 50, max: 50 });
   });
 });
