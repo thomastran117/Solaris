@@ -1,19 +1,16 @@
 package backend.services.impl.orders;
 
-import backend.models.core.Order;
 import backend.models.core.OrderCompensation;
 import backend.models.enums.CompensationStatus;
-import backend.models.enums.OrderStatus;
 import backend.repositories.OrderCompensationRepository;
 import backend.repositories.OrderRepository;
-import backend.services.intf.promotions.LoyaltyService;
 import backend.testutil.TestIds;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
-import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -37,49 +34,41 @@ class OrderCompensationSchedulerTest {
         scheduler = new OrderCompensationScheduler(
                 orderRepository,
                 compensationRepository,
-                orderService,
-                mock(LoyaltyService.class));
-        ReflectionTestUtils.setField(scheduler, "staleOrderMinutes", 20);
+                orderService);
     }
 
     @Test
-    void compensateStaleOrders_processesReservedAndFailedOrders() {
-        Order reserved = order(TestIds.uuid(1), OrderStatus.RESERVED);
-        Order failed = order(TestIds.uuid(2), OrderStatus.FAILED);
-
-        when(orderRepository.findAllByStatusAndCompensatedFalseAndCreatedAtBefore(eq(OrderStatus.RESERVED), any(Instant.class)))
-                .thenReturn(List.of(reserved));
-        when(orderRepository.findAllByStatusAndCompensatedFalseAndCreatedAtBefore(eq(OrderStatus.FAILED), any(Instant.class)))
-                .thenReturn(List.of(failed));
+    void compensateStaleOrders_continuesWhenAnOrderCannotBeClosed() {
+        UUID first = TestIds.uuid(3);
+        UUID second = TestIds.uuid(4);
+        when(orderRepository.findExpiredHoldIds(any(), any(), any())).thenReturn(List.of(first, second));
+        doThrow(new RuntimeException("boom")).when(orderService).expireUnpaidOrder(first);
 
         scheduler.compensateStaleOrders();
 
-        verify(orderService).compensateOrder(reserved);
-        verify(orderService).compensateOrder(failed);
+        verify(orderService).expireUnpaidOrder(first);
+        verify(orderService).expireUnpaidOrder(second);
     }
 
     @Test
-    void compensateStaleOrders_continuesWhenACompensationFails() {
-        Order first = order(TestIds.uuid(3), OrderStatus.RESERVED);
-        Order second = order(TestIds.uuid(4), OrderStatus.RESERVED);
-
-        when(orderRepository.findAllByStatusAndCompensatedFalseAndCreatedAtBefore(eq(OrderStatus.RESERVED), any(Instant.class)))
-                .thenReturn(List.of(first, second));
-        when(orderRepository.findAllByStatusAndCompensatedFalseAndCreatedAtBefore(eq(OrderStatus.FAILED), any(Instant.class)))
-                .thenReturn(List.of());
-        doThrow(new RuntimeException("boom")).when(orderService).compensateOrder(first);
+    void compensateStaleOrders_continuesAfterTheLastIdOfAFullPage() {
+        List<UUID> fullPage = IntStream.range(0, OrderCompensationScheduler.PAGE_SIZE)
+                .mapToObj(i -> new UUID(1L, i)).toList();
+        UUID last = fullPage.get(fullPage.size() - 1);
+        UUID next = new UUID(2L, 0L);
+        when(orderRepository.findExpiredHoldIds(any(), any(), any())).thenReturn(fullPage);
+        when(orderRepository.findExpiredHoldIds(any(), eq(last), any())).thenReturn(List.of(next));
 
         scheduler.compensateStaleOrders();
 
-        verify(orderService).compensateOrder(first);
-        verify(orderService).compensateOrder(second);
+        verify(orderService).expireUnpaidOrder(next);
     }
 
     @Test
     void retryFailedCompensations_retriesEachClaimableRecord() {
         OrderCompensation first = compensation(TestIds.uuid(5));
         OrderCompensation second = compensation(TestIds.uuid(6));
-        when(compensationRepository.findAllByStatusAndAttemptsLessThan(CompensationStatus.FAILED, 5))
+        when(compensationRepository.findAllByStatusInAndAttemptsLessThan(any(), eq(5)))
                 .thenReturn(List.of(first, second));
 
         scheduler.retryFailedCompensations();
@@ -92,7 +81,7 @@ class OrderCompensationSchedulerTest {
     void retryFailedCompensations_continuesAfterException() {
         OrderCompensation first = compensation(TestIds.uuid(7));
         OrderCompensation second = compensation(TestIds.uuid(8));
-        when(compensationRepository.findAllByStatusAndAttemptsLessThan(CompensationStatus.FAILED, 5))
+        when(compensationRepository.findAllByStatusInAndAttemptsLessThan(any(), eq(5)))
                 .thenReturn(List.of(first, second));
         doThrow(new RuntimeException("boom")).when(orderService).retryCompensation(first);
 
@@ -100,14 +89,6 @@ class OrderCompensationSchedulerTest {
 
         verify(orderService).retryCompensation(first);
         verify(orderService).retryCompensation(second);
-    }
-
-    private Order order(java.util.UUID id, OrderStatus status) {
-        Order order = new Order();
-        order.setId(id);
-        order.setStatus(status);
-        order.setCreatedAt(Instant.parse("2026-05-19T00:00:00Z"));
-        return order;
     }
 
     private OrderCompensation compensation(java.util.UUID id) {

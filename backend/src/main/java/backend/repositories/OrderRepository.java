@@ -20,7 +20,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface OrderRepository extends JpaRepository<Order, java.util.UUID> {
+public interface OrderRepository extends JpaRepository<Order, java.util.UUID>, OrderLockRepository {
     Page<Order> findAllByUserId(UUID userId, Pageable pageable);
     Optional<Order> findByIdAndUserId(java.util.UUID id, UUID userId);
 
@@ -62,10 +62,45 @@ public interface OrderRepository extends JpaRepository<Order, java.util.UUID> {
     Optional<Order> findByB2bQuoteId(UUID b2bQuoteId);
     Optional<Order> findByTrackingNumber(String trackingNumber);
     Page<Order> findAllByUserIdAndStatus(UUID userId, OrderStatus status, Pageable pageable);
-    /** Prefer the paginated overload for scheduled/batch callers to avoid unbounded result sets. */
-    List<Order> findAllByStatusAndCompensatedFalseAndCreatedAtBefore(OrderStatus status, Instant before);
 
-    Page<Order> findAllByStatusAndCompensatedFalseAndCreatedAtBefore(OrderStatus status, Instant before, Pageable pageable);
+    /**
+     * Orders whose hold has run out and that still hold stock, in id order. Pass the last id of the
+     * previous page as {@code after}, so an order that cannot be released yet never blocks the rest.
+     */
+    @Query("""
+            SELECT o.id FROM Order o
+            WHERE o.compensated = false
+              AND o.id > :after
+              AND (o.status = backend.models.enums.OrderStatus.FAILED
+                   OR (o.status IN (backend.models.enums.OrderStatus.RESERVED,
+                                    backend.models.enums.OrderStatus.UNDER_REVIEW)
+                       AND o.reservationExpiresAt <= :now))
+            ORDER BY o.id
+            """)
+    List<UUID> findExpiredHoldIds(@Param("now") Instant now, @Param("after") UUID after, Pageable page);
+
+    /** The order, if {@link #findExpiredHoldIds} would still return it: its hold may have been renewed since. */
+    @Query("""
+            SELECT new backend.repositories.OrderPaymentView(o.id, o.status, o.paymentIntentId) FROM Order o
+            WHERE o.id = :id
+              AND o.compensated = false
+              AND (o.status = backend.models.enums.OrderStatus.FAILED
+                   OR (o.status IN (backend.models.enums.OrderStatus.RESERVED,
+                                    backend.models.enums.OrderStatus.UNDER_REVIEW)
+                       AND o.reservationExpiresAt <= :now))
+            """)
+    Optional<OrderPaymentView> findExpiredHold(@Param("id") UUID id, @Param("now") Instant now);
+
+    @Query("SELECT o.id FROM Order o WHERE o.paymentIntentId = :paymentIntentId")
+    Optional<UUID> findIdByPaymentIntentId(@Param("paymentIntentId") String paymentIntentId);
+
+    @Query("SELECT new backend.repositories.OrderPaymentView(o.id, o.status, o.paymentIntentId) "
+            + "FROM Order o WHERE o.id = :id")
+    Optional<OrderPaymentView> findPaymentViewById(@Param("id") UUID id);
+
+    @Query("SELECT new backend.repositories.OrderPaymentView(o.id, o.status, o.paymentIntentId) "
+            + "FROM Order o WHERE o.id = :id AND o.user.id = :userId")
+    Optional<OrderPaymentView> findPaymentViewByIdAndUserId(@Param("id") UUID id, @Param("userId") UUID userId);
 
     @Query("SELECT DISTINCT o FROM Order o JOIN o.items oi WHERE oi.product.company.id = :companyId")
     Page<Order> findAllByProductCompanyId(@Param("companyId") java.util.UUID companyId, Pageable pageable);
@@ -87,26 +122,6 @@ public interface OrderRepository extends JpaRepository<Order, java.util.UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM Order o JOIN o.items oi WHERE o.id = :orderId AND oi.product.company.id = :companyId")
     Optional<Order> findByIdAndProductCompanyIdForUpdate(@Param("orderId") java.util.UUID orderId, @Param("companyId") java.util.UUID companyId);
-
-    /**
-     * Atomically claims compensation rights for an order. Returns 1 if this caller is the
-     * first to set compensated=true, 0 if another thread already did so. Callers that
-     * receive 0 must skip stock restoration to prevent double-restoring inventory.
-     */
-    @Modifying
-    @Query("UPDATE Order o SET o.compensated = true WHERE o.id = :id AND o.compensated = false")
-    int markCompensated(@Param("id") java.util.UUID id);
-
-    /**
-     * Atomically transitions an order from expectedStatus to newStatus. Returns 1 if the
-     * transition succeeded, 0 if the order was already in a different state (concurrent webhook).
-     * Use this instead of READ-COMPARE-WRITE patterns for idempotent webhook handlers.
-     */
-    @Modifying
-    @Query("UPDATE Order o SET o.status = :newStatus WHERE o.id = :id AND o.status = :expectedStatus")
-    int transitionStatus(@Param("id") java.util.UUID id,
-                         @Param("expectedStatus") OrderStatus expectedStatus,
-                         @Param("newStatus") OrderStatus newStatus);
 
     /**
      * Atomically applies {@code delta} (may be negative) to {@code refundedAmountCents}

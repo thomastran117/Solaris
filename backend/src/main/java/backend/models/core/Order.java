@@ -156,6 +156,13 @@ public class Order {
     @Column(nullable = false)
     private boolean compensated = false;
 
+    /**
+     * When an unpaid (RESERVED) or held (UNDER_REVIEW) order stops holding its stock. Null for
+     * orders that never hold any, such as renewals; those never expire.
+     */
+    @Column(name = "reservation_expires_at", nullable = true)
+    private Instant reservationExpiresAt;
+
     // -------------------------------------------------------------------------
     // SLA timestamps
     // -------------------------------------------------------------------------
