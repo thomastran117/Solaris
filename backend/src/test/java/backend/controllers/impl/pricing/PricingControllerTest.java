@@ -157,6 +157,7 @@ class PricingControllerTest {
                 BigDecimal.ZERO,
                 BigDecimal.ZERO,
                 backend.models.enums.TaxSource.NONE,
+                BigDecimal.ZERO,
                 new BigDecimal("39.98"),
                 "USD",
                 List.of(),

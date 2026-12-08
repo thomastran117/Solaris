@@ -1,9 +1,15 @@
-/** POST /pricing/quote: server-authoritative pricing preview for product and bundle lines. */
+import type { CreateOrderItem } from "./order";
+
+/** POST /pricing/quote: server-authoritative pricing preview for product, bundle and kit lines. */
 export interface PricingQuoteItem {
   productId?: string;
   variantId?: string | null;
   bundleId?: string;
+  kitId?: string;
+  kitSelections?: CreateOrderItem["kitSelections"];
   quantity: number;
+  /** Price the buyer last saw. Only used to report a change. */
+  expectedUnitPrice?: number;
 }
 
 export interface PricingQuoteRequest {
@@ -51,6 +57,8 @@ export interface PricingQuote {
   taxRate: number;
   taxAmount: number;
   taxSource: TaxSource;
+  /** Premium member discount, already taken off `finalTotal`. */
+  premiumDiscount?: number;
   finalTotal: number;
   currency: string;
   warnings: string[];
@@ -61,6 +69,7 @@ export interface PricingQuote {
 export type UnavailableReason =
   | "NOT_PURCHASABLE"
   | "VARIANT_REQUIRED"
+  | "CURRENCY_MISMATCH"
   | "OUT_OF_STOCK"
   | "INSUFFICIENT_STOCK";
 
@@ -70,4 +79,8 @@ export interface LineAvailability {
   available: boolean;
   availableQuantity: number | null;
   reason: UnavailableReason | null;
+  /** Current price before promotions; null when the line can't be bought and isn't in the totals. */
+  unitPrice?: number | null;
+  /** The price differs from the `expectedUnitPrice` sent with the item. */
+  priceChanged?: boolean;
 }

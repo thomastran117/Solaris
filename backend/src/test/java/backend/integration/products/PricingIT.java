@@ -278,7 +278,7 @@ class PricingIT extends AbstractIntegrationIT {
                 .andExpect(jsonPath("$.data.availability[0].availableQuantity").value(1));
         quote(null, bundleLine(bundleId, 1), line(product.getId(), 2))
                 .andExpect(jsonPath("$.data.availability[0].available").value(false))
-                .andExpect(jsonPath("$.data.availability[1].available").value(false));
+                .andExpect(jsonPath("$.data.availability[1].available").value(true));
     }
 
     @Test
