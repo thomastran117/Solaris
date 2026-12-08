@@ -290,6 +290,57 @@ class MarketplaceCatalogControllerIT extends AbstractSearchKafkaIT {
                 .andExpect(jsonPath("$.data.items[*].id", hasItem(product.getId().toString())));
     }
 
+    /**
+     * #96 tenant scope: one vendor listed on two marketplaces. Each marketplace's search returns
+     * only its own listing, even for an identical query.
+     */
+    @Test
+    void searchCatalog_sameQueryOnTwoMarketplaces_neverLeaksListingsAcross() throws Exception {
+        User owner = createActiveUser("mkt-leak-owner@example.com", "Password1!");
+        Company marketplaceA = createCompany(owner, "Leak Marketplace A");
+        createMarketplaceProfile(marketplaceA);
+        Company marketplaceB = createCompany(owner, "Leak Marketplace B");
+        createMarketplaceProfile(marketplaceB);
+        Company vendor = createCompany(owner, "Leak Vendor");
+        addMember(owner, vendor, CompanyRole.OWNER);
+        createVendor(marketplaceA, vendor, VendorTier.STANDARD, VendorStatus.APPROVED);
+        createVendor(marketplaceB, vendor, VendorTier.STANDARD, VendorStatus.APPROVED);
+        Product onA = createProduct(vendor, "Probe Lantern Alpha", new BigDecimal("20.00"),
+                ProductStatus.ACTIVE, marketplaceA.getId(), true, false);
+        Product onB = createProduct(vendor, "Probe Lantern Beta", new BigDecimal("20.00"),
+                ProductStatus.ACTIVE, marketplaceB.getId(), true, false);
+        reindexAndAwait(vendor, onA, onB);
+
+        mockMvc.perform(get("/marketplaces/" + marketplaceA.getId() + "/catalog/products").param("q", "lantern"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(onA.getId().toString()));
+        mockMvc.perform(get("/marketplaces/" + marketplaceB.getId() + "/catalog/products").param("q", "lantern"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(onB.getId().toString()));
+    }
+
+    /** #96: a suspended vendor's listings disappear from marketplace search (vendorActive=false). */
+    @Test
+    void searchCatalog_suspendedVendor_isHidden() throws Exception {
+        User owner = createActiveUser("mkt-suspended-owner@example.com", "Password1!");
+        Company marketplace = createCompany(owner, "Suspension Marketplace");
+        createMarketplaceProfile(marketplace);
+        Company vendor = createCompany(owner, "Suspended Vendor");
+        addMember(owner, vendor, CompanyRole.OWNER);
+        createVendor(marketplace, vendor, VendorTier.STANDARD, VendorStatus.SUSPENDED);
+        Product product = createProduct(vendor, "Probe Kettle Suspended", new BigDecimal("30.00"),
+                ProductStatus.ACTIVE, marketplace.getId(), true, false);
+        reindexAndAwait(vendor, product);
+
+        assertTrue(!productSearchRepository.findById(product.getId()).orElseThrow().isVendorActive(),
+                "The indexed document should carry vendorActive=false");
+        mockMvc.perform(get("/marketplaces/" + marketplace.getId() + "/catalog/products").param("q", "kettle"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+    }
+
     /** Seeds a vendor on a fresh marketplace; returns {marketplace, vendor}. */
     private Company[] seedMarketplaceWithVendor(String ownerEmail) {
         User owner = createActiveUser(ownerEmail, "Password1!");

@@ -68,6 +68,7 @@ class ProductControllerTest {
     private ProductIndexingService productIndexingService;
     private SanitizationService sanitizationService;
     private CompanyAccessService companyAccessService;
+    private backend.services.intf.RateLimitService rateLimitService;
     private MockMvc mockMvc;
 
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
@@ -79,10 +80,12 @@ class ProductControllerTest {
         productIndexingService = mock(ProductIndexingService.class);
         sanitizationService   = mock(SanitizationService.class);
         companyAccessService  = mock(CompanyAccessService.class);
+        rateLimitService      = mock(backend.services.intf.RateLimitService.class);
 
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new ProductController(productService, bundleService,
-                                productIndexingService, sanitizationService, companyAccessService))
+                                productIndexingService, sanitizationService, companyAccessService,
+                                rateLimitService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setValidator(new NoOpValidator())
                 .defaultRequest(get("/").accept(MediaType.APPLICATION_JSON))

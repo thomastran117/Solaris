@@ -42,14 +42,37 @@ class SearchAdminIT extends AbstractIntegrationIT {
     // ── POST /admin/search/reindex ─────────────────────────────────────────────
 
     @Test
-    void reindex_admin_returns200() throws Exception {
+    void reindex_admin_returns202WithPollableJob() throws Exception {
         User admin = createAdmin("sa-admin@example.com");
+        String auth = bearer(accessTokenFor(admin));
 
-        mockMvc.perform(post("/admin/search/reindex")
+        String body = mockMvc.perform(post("/admin/search/reindex").header("Authorization", auth))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.status").value("RUNNING"))
+                // Versioning is disabled in this profile, so the job re-queues into the live index.
+                .andExpect(jsonPath("$.data.mode").value("INCREMENTAL"))
+                .andReturn().getResponse().getContentAsString();
+        String jobId = objectMapper.readTree(body).path("data").path("jobId").asText();
+
+        // The job runs on a background thread; poll until it settles.
+        String status = "RUNNING";
+        for (int i = 0; i < 50 && "RUNNING".equals(status); i++) {
+            Thread.sleep(100);
+            String poll = mockMvc.perform(get("/admin/search/reindex/{id}", jobId).header("Authorization", auth))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            status = objectMapper.readTree(poll).path("data").path("status").asText();
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("COMPLETED", status);
+    }
+
+    @Test
+    void reindexStatus_unknownJob_returns404() throws Exception {
+        User admin = createAdmin("sa-admin-404@example.com");
+
+        mockMvc.perform(get("/admin/search/reindex/{id}", UUID.randomUUID())
                         .header("Authorization", bearer(accessTokenFor(admin))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.message")
-                        .value("Index rollover and full reindex triggered successfully"));
+                .andExpect(status().isNotFound());
     }
 
     @Test
@@ -60,7 +83,7 @@ class SearchAdminIT extends AbstractIntegrationIT {
         // First call: counter hits 1 — within limit of 1
         mockMvc.perform(post("/admin/search/reindex")
                         .header("Authorization", auth))
-                .andExpect(status().isOk());
+                .andExpect(status().isAccepted());
 
         // Second call: counter hits 2 — exceeds limit of 1
         mockMvc.perform(post("/admin/search/reindex")

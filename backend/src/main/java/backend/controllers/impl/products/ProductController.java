@@ -39,6 +39,8 @@ import backend.exceptions.http.AppHttpException;
 import backend.exceptions.http.InternalServerErrorException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.enums.ProductStatus;
+import backend.models.enums.CompanyCapability;
+import backend.services.intf.RateLimitService;
 import backend.kafka.workers.ProductIndexingService;
 import backend.services.intf.company.CompanyAccessService;
 import backend.services.intf.products.BundleService;
@@ -66,16 +68,20 @@ public class ProductController {
     private final SanitizationService sanitizationService;
     private final CompanyAccessService companyAccessService;
 
+    private final RateLimitService rateLimitService;
+
     public ProductController(ProductService productService,
                              BundleService bundleService,
                              ProductIndexingService productIndexingService,
                              SanitizationService sanitizationService,
-                             CompanyAccessService companyAccessService) {
+                             CompanyAccessService companyAccessService,
+                             RateLimitService rateLimitService) {
         this.productService = productService;
         this.bundleService = bundleService;
         this.productIndexingService = productIndexingService;
         this.sanitizationService = sanitizationService;
         this.companyAccessService = companyAccessService;
+        this.rateLimitService = rateLimitService;
     }
 
     @GetMapping
@@ -660,7 +666,10 @@ public class ProductController {
     @RequireAuth
     public ResponseEntity<Void> triggerReindex(@PathVariable UUID companyId) {
         try {
-            companyAccessService.requireAnyAccess(companyId, resolveUserId());
+            // Catalog managers only, and at most one company reindex per 10 minutes: it scans every
+            // product and indexed document of the company.
+            companyAccessService.require(companyId, resolveUserId(), CompanyCapability.MANAGE_PRODUCTS);
+            rateLimitService.enforce("company:reindex", companyId.toString(), 1, 600);
             productIndexingService.reindexCompany(companyId);
             return ResponseEntity.accepted().build();
         } catch (AppHttpException e) {

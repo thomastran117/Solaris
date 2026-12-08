@@ -16,7 +16,12 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-@Document(indexName = "products")
+/**
+ * {@code createIndex = false}: IndexVersionManager owns index creation (versioned index + alias, with
+ * the custom analyzers in its settings). Letting Spring Data auto-create a plain index at startup
+ * would race it and occupy the alias name.
+ */
+@Document(indexName = "products", createIndex = false)
 @Getter
 @Setter
 @NoArgsConstructor

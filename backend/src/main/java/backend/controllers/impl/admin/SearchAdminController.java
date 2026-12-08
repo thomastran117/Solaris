@@ -1,19 +1,19 @@
 package backend.controllers.impl.admin;
 
 import backend.annotations.requireAuth.RequireAuth;
-import backend.dtos.responses.general.MessageResponse;
 import backend.dtos.responses.general.PagedResponse;
 import backend.dtos.responses.search.IndexingFailureResponse;
 import backend.dtos.responses.search.IndexingRetryResponse;
 import backend.exceptions.http.AppHttpException;
 import backend.exceptions.http.InternalServerErrorException;
-import backend.kafka.workers.IndexVersionManager;
-import backend.kafka.workers.ProductIndexingService;
+import backend.dtos.responses.search.ReindexJobResponse;
 import backend.models.enums.IndexingFailureStatus;
 import backend.services.intf.RateLimitService;
 import backend.services.intf.search.SearchIndexAdminService;
+import backend.services.intf.search.SearchReindexService;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,37 +30,44 @@ import java.util.UUID;
 @RequestMapping("/admin/search")
 public class SearchAdminController {
 
-    private final IndexVersionManager indexVersionManager;
-    private final ProductIndexingService productIndexingService;
+    private final SearchReindexService searchReindexService;
     private final RateLimitService rateLimitService;
     private final SearchIndexAdminService searchIndexAdminService;
 
-    public SearchAdminController(IndexVersionManager indexVersionManager,
-                                  ProductIndexingService productIndexingService,
+    public SearchAdminController(SearchReindexService searchReindexService,
                                   RateLimitService rateLimitService,
                                   SearchIndexAdminService searchIndexAdminService) {
-        this.indexVersionManager = indexVersionManager;
-        this.productIndexingService = productIndexingService;
+        this.searchReindexService = searchReindexService;
         this.rateLimitService = rateLimitService;
         this.searchIndexAdminService = searchIndexAdminService;
     }
 
     /**
-     * Rolls over the products index to apply updated analyzer settings, then triggers
-     * a full reindex to populate new fields (e.g. nameCompletion). Run once after deploying
-     * mapping changes.
+     * Starts a background rebuild of the product and bundle indexes from PostgreSQL into fresh
+     * versioned indexes, swapped in atomically (see SearchReindexServiceImpl). Run after deploying
+     * mapping changes or to recover from drift. Returns 202 with the job to poll.
      */
     @PostMapping("/reindex")
     @RequireAuth(roles = {"ADMIN"})
-    public ResponseEntity<MessageResponse> reindex() {
+    public ResponseEntity<ReindexJobResponse> reindex() {
         // Rate-limit to 1 reindex per hour globally — a full reindex is expensive and
         // should not be triggered more than once per deployment window regardless of
         // which admin account initiates it.
         rateLimitService.enforce("admin:reindex", "global", 1, 3600);
         try {
-            indexVersionManager.rolloverIndex("products");
-            productIndexingService.reindexAll();
-            return ResponseEntity.ok(new MessageResponse("Index rollover and full reindex triggered successfully"));
+            return ResponseEntity.status(HttpStatus.ACCEPTED).body(searchReindexService.start());
+        } catch (AppHttpException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new InternalServerErrorException();
+        }
+    }
+
+    @GetMapping("/reindex/{jobId}")
+    @RequireAuth(roles = {"ADMIN"})
+    public ResponseEntity<ReindexJobResponse> reindexStatus(@PathVariable UUID jobId) {
+        try {
+            return ResponseEntity.ok(searchReindexService.status(jobId));
         } catch (AppHttpException e) {
             throw e;
         } catch (Exception e) {

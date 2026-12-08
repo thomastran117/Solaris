@@ -1216,7 +1216,10 @@ public class ProductServiceImpl implements ProductService {
             BoolQuery.Builder bq = new BoolQuery.Builder()
                     .filter(TermQuery.of(t -> t.field("marketplaceId").value(marketplaceIdStr))._toQuery())
                     .filter(TermQuery.of(t -> t.field("marketplaceListed").value(true))._toQuery())
-                    .filter(TermQuery.of(t -> t.field("status").value("ACTIVE"))._toQuery());
+                    .filter(TermQuery.of(t -> t.field("status").value("ACTIVE"))._toQuery())
+                    // Hide suspended/offboarded vendors. must_not(false) rather than filter(true) so
+                    // documents indexed before vendorActive existed stay visible until reindexed.
+                    .mustNot(TermQuery.of(t -> t.field("vendorActive").value(false))._toQuery());
 
             if (q != null && !q.isBlank()) {
                 bq.must(MultiMatchQuery.of(mm -> mm
@@ -1257,10 +1260,15 @@ public class ProductServiceImpl implements ProductService {
             SearchHits<ProductDocument> hits = elasticsearchOperations.search(esQuery, ProductDocument.class);
             List<UUID> ids = hits.stream().map(h -> h.getContent().getId()).toList();
 
-            List<Product> products = productRepository.findAllByIdInAndMarketplaceId(ids, marketplaceId);
+            // PostgreSQL is authoritative: re-check visibility on the hydrated rows so a stale
+            // document (status, listing or vendor changed since it was indexed) is never served.
+            List<Product> loaded = productRepository.findAllByIdInAndMarketplaceId(ids, marketplaceId);
+            Map<UUID, MarketplaceVendor> vendorMap = buildVendorMap(marketplaceId, loaded);
+            List<Product> products = loaded.stream()
+                    .filter(p -> isMarketplaceVisible(p, vendorMap.get(p.getCompany().getId())))
+                    .toList();
             Map<UUID, Product> productMap = products.stream().collect(Collectors.toMap(Product::getId, p -> p));
 
-            Map<UUID, MarketplaceVendor> vendorMap = buildVendorMap(marketplaceId, products);
             Map<UUID, ActivePromotionSummary> promoMap = activePromotionLookupService.findForProducts(products);
 
             List<MarketplaceCatalogProductResponse> content = ids.stream()
@@ -1304,7 +1312,9 @@ public class ProductServiceImpl implements ProductService {
                 final String companyIdStr2 = companyId.toString();
                 BoolQuery.Builder bq = new BoolQuery.Builder()
                         .filter(TermQuery.of(t -> t.field("companyId").value(companyIdStr2))._toQuery())
-                        .filter(TermQuery.of(t -> t.field("status").value("ACTIVE"))._toQuery());
+                        .filter(TermQuery.of(t -> t.field("status").value("ACTIVE"))._toQuery())
+                        // Hidden (listed=false) products are buyable by direct link but never browsable.
+                        .filter(TermQuery.of(t -> t.field("listed").value(true))._toQuery());
 
                 if (q != null && !q.isBlank()) {
                     bq.must(MultiMatchQuery.of(mm -> mm
@@ -1343,7 +1353,9 @@ public class ProductServiceImpl implements ProductService {
                 SearchHits<ProductDocument> hits = elasticsearchOperations.search(esQuery, ProductDocument.class);
                 List<UUID> ids = hits.stream().map(h -> h.getContent().getId()).toList();
 
-                List<Product> products = productRepository.findAllByIdInAndCompanyId(ids, companyId);
+                List<Product> products = productRepository.findAllByIdInAndCompanyId(ids, companyId).stream()
+                        .filter(p -> p.getStatus() == ProductStatus.ACTIVE && p.isListed())
+                        .toList();
                 Map<UUID, Product> productMap = products.stream().collect(Collectors.toMap(Product::getId, p -> p));
                 Map<UUID, ActivePromotionSummary> promoMap = activePromotionLookupService.findForProducts(products);
 
@@ -1366,8 +1378,9 @@ public class ProductServiceImpl implements ProductService {
                 log.warn("[COMPANY CATALOG SEARCH] Falling back to unfiltered database listing");
             }
 
-            // --- JPA fallback (ACTIVE-only) ---
-            Page<Product> productPage = productRepository.findAllByCompanyIdAndStatus(companyId, ProductStatus.ACTIVE, pageable);
+            // --- JPA fallback (ACTIVE + listed only) ---
+            Page<Product> productPage = productRepository.findAllByCompanyIdAndStatusAndListed(
+                    companyId, ProductStatus.ACTIVE, true, pageable);
             Map<UUID, ActivePromotionSummary> jpaPromoMap = activePromotionLookupService.findForProducts(productPage.getContent());
             List<MarketplaceCatalogProductResponse> content = productPage.getContent().stream()
                     .map(p -> toCatalogResponse(p, null, jpaPromoMap.get(p.getId())))
@@ -1931,6 +1944,17 @@ public class ProductServiceImpl implements ProductService {
         if (from == null || from == 0.0) return "Under $" + to.intValue();
         if (to == null) return "$" + from.intValue() + "+";
         return "$" + from.intValue() + " – $" + to.intValue();
+    }
+
+    /**
+     * Whether a hydrated marketplace product may appear in public browse results. Mirrors the
+     * Elasticsearch filters so a document that went stale since indexing is dropped. A product
+     * without a MarketplaceVendor row is a first-party listing and always visible.
+     */
+    static boolean isMarketplaceVisible(Product p, MarketplaceVendor vendor) {
+        return p.getStatus() == ProductStatus.ACTIVE
+                && p.isMarketplaceListed()
+                && (vendor == null || vendor.getStatus() == backend.models.enums.VendorStatus.APPROVED);
     }
 
     private Map<UUID, MarketplaceVendor> buildVendorMap(UUID marketplaceId, List<Product> products) {
