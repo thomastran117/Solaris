@@ -832,6 +832,7 @@ class OrderServiceImplTest {
         backend.repositories.OrderPaymentView view = new backend.repositories.OrderPaymentView(
                 order.getId(), order.getStatus(), order.getPaymentIntentId());
         when(orderRepository.findPaymentViewById(ORDER_ID)).thenReturn(Optional.of(view));
+        when(orderRepository.findExpiredHold(eq(ORDER_ID), any())).thenReturn(Optional.of(view));
         when(orderRepository.findPaymentViewByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(view));
         when(orderRepository.findIdByPaymentIntentId(PAYMENT_INTENT_ID)).thenReturn(Optional.of(ORDER_ID));
         when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));

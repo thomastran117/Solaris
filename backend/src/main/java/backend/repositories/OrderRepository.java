@@ -79,6 +79,18 @@ public interface OrderRepository extends JpaRepository<Order, java.util.UUID>, O
             """)
     List<UUID> findExpiredHoldIds(@Param("now") Instant now, @Param("after") UUID after, Pageable page);
 
+    /** The order, if {@link #findExpiredHoldIds} would still return it: its hold may have been renewed since. */
+    @Query("""
+            SELECT new backend.repositories.OrderPaymentView(o.id, o.status, o.paymentIntentId) FROM Order o
+            WHERE o.id = :id
+              AND o.compensated = false
+              AND (o.status = backend.models.enums.OrderStatus.FAILED
+                   OR (o.status IN (backend.models.enums.OrderStatus.RESERVED,
+                                    backend.models.enums.OrderStatus.UNDER_REVIEW)
+                       AND o.reservationExpiresAt <= :now))
+            """)
+    Optional<OrderPaymentView> findExpiredHold(@Param("id") UUID id, @Param("now") Instant now);
+
     @Query("SELECT o.id FROM Order o WHERE o.paymentIntentId = :paymentIntentId")
     Optional<UUID> findIdByPaymentIntentId(@Param("paymentIntentId") String paymentIntentId);
 

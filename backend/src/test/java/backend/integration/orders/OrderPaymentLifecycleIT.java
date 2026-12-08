@@ -21,6 +21,7 @@ import backend.repositories.OrderRepository;
 import backend.repositories.ProductKitRepository;
 import backend.repositories.ProductRepository;
 import backend.services.impl.orders.OrderCompensationScheduler;
+import backend.services.impl.orders.OrderServiceImpl;
 import backend.services.intf.payments.PaymentService;
 import backend.services.intf.payments.PaymentService.PaymentIntentResult;
 import backend.services.intf.payments.PaymentService.RefundResult;
@@ -70,6 +71,7 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
     @Autowired private InventoryLocationRepository locationRepository;
     @Autowired private LocationStockRepository locationStockRepository;
     @Autowired private OrderCompensationScheduler scheduler;
+    @Autowired private OrderServiceImpl orderService;
 
     private final Map<String, PaymentIntentResult> intents = new ConcurrentHashMap<>();
 
@@ -241,6 +243,18 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
         assertEquals(INITIAL_STOCK - 3, stock());
     }
 
+    /** The scheduler listed the order, then a merchant approved it and its hold was renewed. */
+    @Test
+    void shouldNotCloseAnOrderWhoseHoldWasRenewedAfterTheScan() throws Exception {
+        Order order = placeOrder(3);
+
+        orderService.expireUnpaidOrder(order.getId());
+
+        assertEquals(OrderStatus.RESERVED, reload(order).getStatus());
+        assertEquals(INITIAL_STOCK - 3, stock());
+        verify(paymentService, never()).cancelPaymentIntent(anyString());
+    }
+
     /** Stock drawn from two locations must go back to the two it came from. */
     @Test
     void shouldRestoreEachLocationWhenAnOrderWasSplitAcrossLocations() throws Exception {
@@ -332,7 +346,7 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
 
         assertEquals(OrderStatus.CANCELLED, reload(order).getStatus());
         assertEquals(INITIAL_STOCK, stock());
-        verify(paymentService, times(1)).refundPayment(order.getPaymentIntentId(), 5000L);
+        verify(paymentService, times(1)).refundPayment(order.getPaymentIntentId(), null); // everything collected
 
         // The delayed webhook must not trigger a second refund.
         webhook("payment_intent.succeeded", order.getPaymentIntentId());
