@@ -142,6 +142,7 @@ class OrderServiceImplTest {
     private ProductRepository productRepository;
     private ProductVariantRepository variantRepository;
     private OrderCompensationRepository compensationRepository;
+    private backend.repositories.OrderRequestRepository orderRequestRepository;
     private CacheService cacheService;
     private RiskReviewRepository riskReviewRepository;
     private final FailedPaymentAttemptRepository failedPaymentAttemptRepository = mock(FailedPaymentAttemptRepository.class);
@@ -199,6 +200,8 @@ class OrderServiceImplTest {
         emailService             = mock(EmailService.class);
         notificationEventPublisher = mock(backend.kafka.producers.NotificationEventPublisher.class);
 
+        orderRequestRepository = mock(backend.repositories.OrderRequestRepository.class);
+
         service = new OrderServiceImpl(
                 orderRepository,
                 compensationRepository,
@@ -240,7 +243,8 @@ class OrderServiceImplTest {
                 mock(ActivityEventPublisher.class),
                 companyAccessService,
                 fulfillmentEventPublisher,
-                mock(TrackingService.class));
+                mock(TrackingService.class),
+                orderRequestRepository);
 
         service.setOrderStatusHistoryRepository(mock(OrderStatusHistoryRepository.class));
         service.setEventPublisher(mock(org.springframework.context.ApplicationEventPublisher.class));
@@ -747,6 +751,7 @@ class OrderServiceImplTest {
     @Test
     void failReservedOrder_restoresStockAndLoyaltyAndMarksCompensated() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
+        order.setPaymentIntentId(null);
         stubLockSuccess();
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -756,11 +761,13 @@ class OrderServiceImplTest {
         assertTrue(order.isCompensated());
         verify(productRepository).restoreStock(PRODUCT_ID, 1);
         verify(loyaltyService).restoreRedeemedPoints(ORDER_ID);
+        verify(orderRequestRepository).releaseForOrder(ORDER_ID);
     }
 
     @Test
     void failReservedOrder_withCoupon_reversesGlobalCouponUsage() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
+        order.setPaymentIntentId(null);
         Coupon coupon = new Coupon();
         coupon.setId(TestIds.uuid(77));
         order.setCoupon(coupon);
@@ -776,6 +783,7 @@ class OrderServiceImplTest {
     @Test
     void failReservedOrder_withPromotion_reversesGlobalPromotionUsage() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
+        order.setPaymentIntentId(null);
         stubLockSuccess();
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -791,6 +799,48 @@ class OrderServiceImplTest {
 
         // A failed checkout must free the promotion's global usage so caps aren't consumed.
         verify(promotionRuleRepository).decrementUsedCount(ruleId);
+    }
+
+    /** A retried request finished the payment setup first; the slower original must not undo it. */
+    @Test
+    void failReservedOrder_leavesAnOrderThatBecamePayableAlone() {
+        Order order = cancellableOrder(OrderStatus.RESERVED);
+
+        service.failReservedOrder(order, "payment intent creation failed");
+
+        assertEquals(OrderStatus.RESERVED, order.getStatus());
+        verify(productRepository, never()).restoreStock(any(), anyInt());
+    }
+
+    @Test
+    void attachPaymentIntent_isRepeatableButRefusesAClosedOrder() {
+        Order order = cancellableOrder(OrderStatus.RESERVED);
+        service.attachPaymentIntent(order, intent("requires_payment_method", 5000L, "usd"));
+        verify(orderRepository, never()).save(any(Order.class));
+
+        order.setStatus(OrderStatus.FAILED);
+        order.setPaymentIntentId(null);
+        assertThrows(ConflictException.class,
+                () -> service.attachPaymentIntent(order, intent("requires_payment_method", 5000L, "usd")));
+    }
+
+    @Test
+    void findOrderForKey_keepsTheOrderWhenPaymentSetupStillFails() throws Exception {
+        Order order = cancellableOrder(OrderStatus.RESERVED);
+        order.setPaymentIntentId(null);
+        stubStored(order);
+        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        CreateOrderRequest request = new CreateOrderRequest();
+        backend.models.core.OrderRequest prior = mock(backend.models.core.OrderRequest.class);
+        when(prior.getRequestHash()).thenReturn(OrderRequestKeys.fingerprint(request));
+        when(prior.getOrderId()).thenReturn(ORDER_ID);
+        when(orderRequestRepository.findByScopeAndKeyHash(any(), any())).thenReturn(Optional.of(prior));
+        when(paymentService.createPaymentIntent(anyLong(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("Stripe: key in use"));
+
+        assertThrows(ConflictException.class, () -> service.findOrderForKey(USER_ID, request, "key"));
+
+        assertEquals(OrderStatus.RESERVED, order.getStatus());
     }
 
     // -------------------------------------------------------------------------

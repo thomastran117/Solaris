@@ -3,6 +3,8 @@ package backend.services.impl.orders;
 import backend.models.core.OrderCompensation;
 import backend.models.enums.CompensationStatus;
 import backend.repositories.OrderCompensationRepository;
+import backend.models.enums.OrderStatus;
+import backend.repositories.OrderPaymentView;
 import backend.repositories.OrderRepository;
 import backend.testutil.TestIds;
 import org.junit.jupiter.api.BeforeEach;
@@ -62,6 +64,18 @@ class OrderCompensationSchedulerTest {
         scheduler.compensateStaleOrders();
 
         verify(orderService).expireUnpaidOrder(next);
+    }
+
+    @Test
+    void reconcilePayments_continuesWhenStripeFailsForOneOrder() {
+        OrderPaymentView first = new OrderPaymentView(TestIds.uuid(3), OrderStatus.RESERVED, "pi_1");
+        OrderPaymentView second = new OrderPaymentView(TestIds.uuid(4), OrderStatus.RESERVED, "pi_2");
+        when(orderRepository.findAwaitingPayment(any(), any(), any(), any())).thenReturn(List.of(first, second));
+        doThrow(new RuntimeException("boom")).when(orderService).reconcilePayment(first);
+
+        scheduler.reconcilePayments();
+
+        verify(orderService).reconcilePayment(second);
     }
 
     @Test

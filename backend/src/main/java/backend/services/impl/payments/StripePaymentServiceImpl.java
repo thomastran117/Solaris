@@ -1,8 +1,11 @@
 package backend.services.impl.payments;
 
 import com.stripe.Stripe;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 import com.stripe.exception.AuthenticationException;
 import com.stripe.exception.CardException;
+import com.stripe.exception.EventDataObjectDeserializationException;
 import com.stripe.exception.RateLimitException;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.exception.StripeException;
@@ -15,6 +18,7 @@ import com.stripe.param.TransferCreateParams;
 import com.stripe.model.Customer;
 import com.stripe.model.Dispute;
 import com.stripe.model.Event;
+import com.stripe.model.EventDataObjectDeserializer;
 import com.stripe.model.Invoice;
 import com.stripe.model.PaymentIntent;
 import com.stripe.model.PaymentMethod;
@@ -42,6 +46,8 @@ import com.stripe.param.SubscriptionUpdateParams;
 import com.stripe.param.SubscriptionResumeParams;
 
 import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
@@ -63,6 +69,12 @@ import java.util.Map;
 
 @Service
 public class StripePaymentServiceImpl implements PaymentService {
+
+    private static final Logger log = LoggerFactory.getLogger(StripePaymentServiceImpl.class);
+
+    /** Event types whose handlers read more than the object id. */
+    private static final List<String> NEEDS_PARSED_OBJECT = List.of(
+            "charge.", "refund.", "invoice.", "setup_intent.", "checkout.session.", "customer.subscription.");
 
     private final EnvironmentSetting environmentSetting;
     private final RetryTemplate retryTemplate;
@@ -207,11 +219,8 @@ public class StripePaymentServiceImpl implements PaymentService {
                     environmentSetting.getStripe().getWebhookSecret()
             );
 
-            StripeObject stripeObject = event.getDataObjectDeserializer()
-                    .getObject()
-                    .orElse(null);
-
-            String objectId = stripeObject != null ? extractId(stripeObject) : null;
+            StripeObject stripeObject = eventObject(event);
+            String objectId = eventObjectId(event, stripeObject);
             String eventType = event.getType();
             String objectType = eventType != null && eventType.contains(".")
                     ? eventType.substring(0, eventType.indexOf('.'))
@@ -225,6 +234,37 @@ public class StripePaymentServiceImpl implements PaymentService {
         } catch (Exception e) {
             throw new BadRequestException("Malformed webhook payload");
         }
+    }
+
+    /**
+     * The event's object. The SDK only parses events of its own API version by default; for another
+     * version this reads them anyway, since the fields used here have not changed. Null if that fails.
+     */
+    private static StripeObject eventObject(Event event) {
+        EventDataObjectDeserializer deserializer = event.getDataObjectDeserializer();
+        return deserializer.getObject().orElseGet(() -> {
+            try {
+                return deserializer.deserializeUnsafe();
+            } catch (EventDataObjectDeserializationException e) {
+                log.error("[WEBHOOK] Event {} ({}) has API version {} and could not be parsed",
+                        event.getId(), event.getType(), event.getApiVersion());
+                // These are useless without their fields. Rejecting them makes Stripe retry, where
+                // acknowledging them would lose, say, a dispute.
+                if (NEEDS_PARSED_OBJECT.stream().anyMatch(event.getType()::startsWith)) {
+                    throw new IllegalStateException("Unreadable event", e);
+                }
+                return null;
+            }
+        });
+    }
+
+    /** Falls back to the raw JSON, which is enough for the payment intent events. */
+    private String eventObjectId(Event event, StripeObject stripeObject) {
+        String id = stripeObject != null ? extractId(stripeObject) : null;
+        String rawJson = id == null ? event.getDataObjectDeserializer().getRawJson() : null;
+        if (rawJson == null) return id;
+        JsonElement rawId = JsonParser.parseString(rawJson).getAsJsonObject().get("id");
+        return rawId != null && rawId.isJsonPrimitive() ? rawId.getAsString() : null;
     }
 
     /**
@@ -664,8 +704,8 @@ public class StripePaymentServiceImpl implements PaymentService {
                     environmentSetting.getStripe().getPremium().getWebhookSecret()
             );
 
-            StripeObject stripeObject = event.getDataObjectDeserializer().getObject().orElse(null);
-            String objectId = stripeObject != null ? extractId(stripeObject) : null;
+            StripeObject stripeObject = eventObject(event);
+            String objectId = eventObjectId(event, stripeObject);
             String eventType = event.getType();
             String objectType = eventType != null && eventType.contains(".")
                     ? eventType.substring(0, eventType.indexOf('.'))

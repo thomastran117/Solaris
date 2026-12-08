@@ -116,7 +116,8 @@ class OrderServicePremiumTest {
                 mock(ActivityEventPublisher.class),
                 mock(CompanyAccessService.class),
                 mock(OrderFulfillmentEventPublisher.class),
-                mock(TrackingService.class));
+                mock(TrackingService.class),
+                mock(backend.repositories.OrderRequestRepository.class));
     }
 
     // ─── item-count gate ─────────────────────────────────────────────────────
