@@ -54,4 +54,20 @@ export interface PricingQuote {
   finalTotal: number;
   currency: string;
   warnings: string[];
+  /** One entry per quoted item, in request order. Advisory; order creation re-checks. */
+  availability?: LineAvailability[];
+}
+
+export type UnavailableReason =
+  | "NOT_PURCHASABLE"
+  | "VARIANT_REQUIRED"
+  | "OUT_OF_STOCK"
+  | "INSUFFICIENT_STOCK";
+
+export interface LineAvailability {
+  /** Index into the quote's `items`, not into the cart. */
+  index: number;
+  available: boolean;
+  availableQuantity: number | null;
+  reason: UnavailableReason | null;
 }

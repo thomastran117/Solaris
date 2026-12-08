@@ -38,6 +38,7 @@ MARKETPLACE_ID = "11111111-1111-1111-1111-111111111111"
 COMPANY_ID = "22222222-2222-2222-2222-222222222222"
 PRODUCT_ID = "33333333-3333-3333-3333-333333333333"
 KIT_ID = "55555555-5555-5555-5555-555555555555"
+VARIANT_PRODUCT_ID = "66666666-6666-6666-6666-666666666666"
 NOW = "2026-11-01T12:00:00Z"
 
 PRODUCT = {
@@ -49,10 +50,31 @@ PRODUCT = {
     "sku": "AUR-1", "price": 199.99, "compareAtPrice": 249.99, "currency": "usd",
     "category": "Audio", "brand": "Aurora", "tags": None,
     "thumbnailUrl": "https://example.test/aurora.jpg", "images": [], "variants": [],
-    "stock": 12, "status": "ACTIVE", "scheduledPublishAt": None, "publishedAt": NOW,
-    "featured": True, "purchasable": True, "preorderEnabled": False,
+    "stock": 12, "status": "ACTIVE",
+    "featured": True, "purchasable": True, "listed": True, "preorderEnabled": False,
     "preorderExpectedDate": None, "createdAt": NOW, "updatedAt": NOW,
     "activePromotion": None,
+}
+
+
+def _variant(vid, option, price, stock):
+    return {"id": vid, "sku": None, "price": price, "compareAtPrice": None, "stock": stock,
+            "lowStockThreshold": None, "purchasable": True, "backorderEnabled": False,
+            "preorderEnabled": False, "preorderExpectedDate": None, "option1": option,
+            "option2": None, "option3": None, "variantTitle": option, "displayOrder": 0,
+            "createdAt": NOW, "updatedAt": NOW}
+
+
+# A product sold in variants: one in stock, one sold out (#94 variant-selection journeys).
+VARIANT_PRODUCT = {
+    **PRODUCT,
+    "id": VARIANT_PRODUCT_ID, "name": "Lumen Desk Lamp", "sku": "LUM-1",
+    "description": "Dimmable LED desk lamp.", "price": 49.0, "compareAtPrice": None,
+    "thumbnailUrl": None, "stock": None, "featured": False,
+    "variants": [
+        _variant("v-black", "Black", 49.0, 8),
+        _variant("v-silver", "Silver", 54.0, 0),
+    ],
 }
 FACETS = {"categories": [{"value": "Audio", "count": 1}], "brands": [{"value": "Aurora", "count": 1}], "priceRanges": []}
 COLLECTION = {
@@ -259,6 +281,8 @@ ROUTES = [
      lambda: ok(paged([{"productId": PRODUCT_ID, "pinnedRank": 1}], size=50))),
     (rf"^/api/marketplaces/{MP}/collections/winter-sound$", lambda: ok(COLLECTION)),
     (rf"^/api/marketplaces/{MP}/catalog/products/{PRODUCT_ID}$", lambda: ok(PRODUCT)),
+    (rf"^/api/marketplaces/{MP}/catalog/products/{VARIANT_PRODUCT_ID}$", lambda: ok(VARIANT_PRODUCT)),
+    (rf"^/api/marketplaces/{MP}/catalog/products/[^/]+/similar$", lambda: ok([])),
     (rf"^/api/marketplaces/{MP}/catalog/products$", lambda: ok(paged([PRODUCT], facets=FACETS))),
     (rf"^/api/companies/{COMPANY_ID}/public$", lambda: ok(COMPANY)),
     (rf"^/api/companies/{MP}/catalog/search$", lambda: ok(paged([PRODUCT], facets=FACETS))),
@@ -421,6 +445,9 @@ class Handler(BaseHTTPRequestHandler):
             if not order:
                 return self._send(*err(404, "NOT_FOUND"))
             return self._send(*ok([] if match.group(2) else order))
+        # q=outage simulates Elasticsearch being down (the backend answers 503).
+        if re.match(rf"^/api/marketplaces/{MP}/catalog/products$", path) and query.get("q") == ["outage"]:
+            return self._send(*err(503, "SERVICE_UNAVAILABLE", "Search is temporarily unavailable."))
         if path == "/api/health":
             return self._send(*ok({"status": "UP"}))
         for pattern, handler in ROUTES:

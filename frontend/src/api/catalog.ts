@@ -83,6 +83,23 @@ export interface CatalogProduct {
   activePromotion: ActivePromotionSummary | null;
 }
 
+/** One recommendation from `GET …/catalog/products/{id}/similar`. */
+export interface SimilarProduct {
+  id: string;
+  name: string;
+  sku: string | null;
+  thumbnailUrl: string | null;
+  price: number;
+  compareAtPrice: number | null;
+  currency: string | null;
+  category: string | null;
+  brand: string | null;
+  avgRating: number | null;
+  reviewCount: number | null;
+  source: string;
+  matchReasons: string[];
+}
+
 export interface VendorStorefront {
   vendorId: string;
   marketplaceId: string;
@@ -537,6 +554,13 @@ export const catalogApi = {
   getProduct: (marketplaceId: string, productId: string) =>
     api.get<CatalogProduct>(
       `/marketplaces/${marketplaceId}/catalog/products/${productId}`
+    ),
+
+  /** Recommendations for a product page, limited to listings visible on the marketplace. */
+  getSimilar: (marketplaceId: string, productId: string, limit = 8) =>
+    api.get<SimilarProduct[]>(
+      `/marketplaces/${marketplaceId}/catalog/products/${productId}/similar`,
+      { params: { limit } }
     ),
 
   getVendorStorefront: (marketplaceId: string, vendorId: string) =>
