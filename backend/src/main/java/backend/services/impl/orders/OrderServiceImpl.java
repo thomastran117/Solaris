@@ -1932,7 +1932,9 @@ public class OrderServiceImpl implements OrderService {
      * the next run. Called by {@link OrderCompensationScheduler}, outside any transaction.
      */
     public void expireUnpaidOrder(UUID orderId) {
-        OrderPaymentView view = orderRepository.findPaymentViewById(orderId).orElse(null);
+        // Checked again here: a merchant may have approved the order since the scheduler listed it,
+        // which gives it a new intent and a new deadline.
+        OrderPaymentView view = orderRepository.findExpiredHold(orderId, Instant.now()).orElse(null);
         if (view == null) return;
         IntentOutcome outcome = releasePaymentIntent(view.paymentIntentId());
         switch (outcome.state()) {
