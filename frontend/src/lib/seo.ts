@@ -1,4 +1,5 @@
 import type { CatalogProduct } from "../api/catalog";
+import { priceRange } from "./availability";
 import type { CatalogUrlParams } from "./catalogParams";
 
 /** Collapses whitespace and trims to a search-snippet length on a word boundary. */
@@ -53,12 +54,34 @@ export function absoluteUrl(path: string): string {
   return origin ? `${origin}${path}` : path;
 }
 
+/**
+ * Hidden products (`listed: false`) are buyable by direct link but kept out of search engines:
+ * no index, no structured data, no sitemap entry.
+ */
+export function isProductIndexable(product: CatalogProduct): boolean {
+  return product.listed !== false;
+}
+
 /** schema.org Product for a catalog product, from public catalog fields only. */
 export function productJsonLd(product: CatalogProduct, path: string) {
   const image =
     product.thumbnailUrl ?? product.images?.[0]?.imageUrl ?? undefined;
+  const variants = product.variants ?? [];
+  // Mirrors the purchase rules: with variants, any purchasable variant with stock (or
+  // untracked stock, or backorder) makes the offer in stock.
   const inStock =
-    product.purchasable && (product.stock == null || product.stock > 0);
+    product.purchasable &&
+    (variants.length > 0
+      ? variants.some(
+          (v) =>
+            v.purchasable &&
+            (v.stock == null || v.stock > 0 || !!v.backorderEnabled)
+        )
+      : product.stock == null || product.stock > 0);
+  const preorder =
+    product.purchasable &&
+    (product.preorderEnabled ||
+      variants.some((v) => v.purchasable && v.preorderEnabled));
   return {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -73,11 +96,12 @@ export function productJsonLd(product: CatalogProduct, path: string) {
     offers: {
       "@type": "Offer",
       url: absoluteUrl(path),
-      price: product.price,
+      // The lowest price a shopper can pay (the cheapest variant when there are several).
+      price: priceRange(product).min,
       priceCurrency: (product.currency || "USD").toUpperCase(),
       availability: inStock
         ? "https://schema.org/InStock"
-        : product.preorderEnabled
+        : preorder
           ? "https://schema.org/PreOrder"
           : "https://schema.org/OutOfStock",
     },
