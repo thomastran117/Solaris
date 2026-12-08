@@ -1907,6 +1907,11 @@ public class ProductServiceImpl implements ProductService {
     }
 
     private ProductVariantResponse toVariantResponse(ProductVariant v) {
+        return toVariantResponse(v, true);
+    }
+
+    /** @param preordersAccepted the company's pre-order switch; false masks the variant's own flag */
+    private ProductVariantResponse toVariantResponse(ProductVariant v, boolean preordersAccepted) {
         String title = Stream.of(v.getOption1(), v.getOption2(), v.getOption3())
                 .filter(Objects::nonNull)
                 .collect(Collectors.joining(" / "));
@@ -1918,7 +1923,7 @@ public class ProductServiceImpl implements ProductService {
                 v.getStock(),
                 v.getLowStockThreshold(),
                 v.isPurchasable(),
-                v.isPreorderEnabled(),
+                v.isPreorderEnabled() && preordersAccepted,
                 v.getPreorderExpectedDate(),
                 v.getOption1(),
                 v.getOption2(),
@@ -1926,7 +1931,8 @@ public class ProductServiceImpl implements ProductService {
                 title.isBlank() ? null : title,
                 v.getDisplayOrder(),
                 v.getCreatedAt(),
-                v.getUpdatedAt()
+                v.getUpdatedAt(),
+                v.isBackorderEnabled()
         );
     }
 
@@ -2010,8 +2016,11 @@ public class ProductServiceImpl implements ProductService {
         List<ProductImageResponse> images = product.getImages().stream()
                 .map(this::toImageResponse)
                 .toList();
+        // Storefront responses report the pre-order flags order creation honours: the item's own flag
+        // only counts while the company has pre-orders switched on.
+        boolean preordersAccepted = product.getCompany().isPreordersEnabled();
         List<ProductVariantResponse> variants = product.getVariants().stream()
-                .map(this::toVariantResponse)
+                .map(v -> toVariantResponse(v, preordersAccepted))
                 .toList();
         String vendorName = vendor != null ? vendor.getVendorCompany().getName() : null;
         String vendorTier = vendor != null ? vendor.getTier().name() : null;
@@ -2043,8 +2052,9 @@ public class ProductServiceImpl implements ProductService {
                 product.getUpdatedAt(),
                 activePromotion,
                 product.isListed(),
-                product.isPreorderEnabled(),
-                product.getPreorderExpectedDate()
+                product.isPreorderEnabled() && preordersAccepted,
+                product.getPreorderExpectedDate(),
+                product.isBackorderEnabled()
         );
     }
 

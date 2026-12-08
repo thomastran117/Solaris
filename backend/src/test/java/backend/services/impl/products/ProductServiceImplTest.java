@@ -2179,6 +2179,37 @@ class ProductServiceImplTest {
         assertEquals(PRODUCT_ID, result.getId());
     }
 
+    @Test
+    void getMarketplaceProduct_reportsBackorder_andPreorderOnlyWhenTheCompanyAcceptsIt() {
+        Product p = makeProduct();
+        p.setMarketplaceId(MARKETPLACE_ID);
+        p.setBackorderEnabled(true);
+        p.setPreorderEnabled(true);
+        ProductVariant v = new ProductVariant();
+        v.setId(TestIds.uuid(71));
+        v.setPrice(new BigDecimal("5.00"));
+        v.setPreorderEnabled(true);
+        v.setBackorderEnabled(true);
+        p.getVariants().add(v);
+        when(productRepository.findByIdAndMarketplaceIdAndMarketplaceListedTrueAndStatus(
+                PRODUCT_ID, MARKETPLACE_ID, backend.models.enums.ProductStatus.ACTIVE))
+                .thenReturn(Optional.of(p));
+        when(marketplaceVendorRepository.findByMarketplaceIdAndVendorCompanyIdIn(eq(MARKETPLACE_ID), any()))
+                .thenReturn(List.of());
+
+        MarketplaceCatalogProductResponse off = service.getMarketplaceProduct(MARKETPLACE_ID, PRODUCT_ID);
+        assertTrue(off.isBackorderEnabled());
+        assertTrue(off.getVariants().get(0).backorderEnabled());
+        // Order creation ignores item pre-order flags while the company has pre-orders off.
+        assertFalse(off.isPreorderEnabled());
+        assertFalse(off.getVariants().get(0).preorderEnabled());
+
+        p.getCompany().setPreordersEnabled(true);
+        MarketplaceCatalogProductResponse on = service.getMarketplaceProduct(MARKETPLACE_ID, PRODUCT_ID);
+        assertTrue(on.isPreorderEnabled());
+        assertTrue(on.getVariants().get(0).preorderEnabled());
+    }
+
     // =========================================================================
     // revertProductChanges — additional paths
     // =========================================================================

@@ -84,8 +84,7 @@ function makeProduct(id: string): CatalogPagedResponse["items"][number] {
     variants: [],
     stock: null,
     status: "ACTIVE",
-    scheduledPublishAt: null,
-    publishedAt: null,
+    listed: true,
     featured: false,
     purchasable: true,
     preorderEnabled: false,
@@ -114,7 +113,11 @@ describe("FeedPage", () => {
 
   it("renders product cards on success", async () => {
     mockGetFeed.mockResolvedValue({
-      data: makePagedResponse([makeProduct("p1"), makeProduct("p2"), makeProduct("p3")]),
+      data: makePagedResponse([
+        makeProduct("p1"),
+        makeProduct("p2"),
+        makeProduct("p3"),
+      ]),
     } as never);
 
     renderFeedPage();
@@ -135,7 +138,9 @@ describe("FeedPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Your feed is empty")).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: /browse products/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: /browse products/i })
+      ).toBeInTheDocument();
     });
   });
 
@@ -150,9 +155,13 @@ describe("FeedPage", () => {
     renderFeedPage();
 
     await waitFor(() => {
-      const nextButtons = screen.getAllByRole("button").filter(
-        (b) => !b.hasAttribute("disabled") && b.getAttribute("class")?.includes("rounded-full")
-      );
+      const nextButtons = screen
+        .getAllByRole("button")
+        .filter(
+          (b) =>
+            !b.hasAttribute("disabled") &&
+            b.getAttribute("class")?.includes("rounded-full")
+        );
       expect(nextButtons.length).toBeGreaterThan(0);
     });
   });
