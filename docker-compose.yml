@@ -147,6 +147,10 @@ services:
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
       TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       WEBHOOK_SECRET_KEY: ${WEBHOOK_SECRET_KEY:-}
+      # On-demand storefront revalidation after catalog changes (#95). A blank secret
+      # disables it; server-rendered pages still refresh every 60 s.
+      STOREFRONT_REVALIDATE_URL: ${STOREFRONT_REVALIDATE_URL:-http://frontend:3000/revalidate}
+      STOREFRONT_REVALIDATE_SECRET: ${REVALIDATE_SECRET:-}
     ports:
       - "${BACKEND_PORT:-8090}:8090"
 
@@ -171,6 +175,8 @@ services:
       DEFAULT_MARKETPLACE_ID: ${DEFAULT_MARKETPLACE_ID:-}
       # Public key for Stripe Payment Element at checkout (read at request time).
       STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+      # Must match the backend's STOREFRONT_REVALIDATE_SECRET; guards POST /revalidate.
+      REVALIDATE_SECRET: ${REVALIDATE_SECRET:-}
     depends_on:
       - backend
     ports:
