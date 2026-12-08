@@ -161,4 +161,25 @@ public class ProductDocument {
     /** On-hand stock. Null for products that don't track stock (sorted last). */
     @Field(type = FieldType.Integer)
     private Integer stock;
+
+    // -------------------------------------------------------------------------
+    // Availability / visibility — derived when the document is built.
+    // -------------------------------------------------------------------------
+
+    /**
+     * True when the product can be bought right now: it is purchasable and, for products with
+     * variants, at least one purchasable variant has stock (or untracked stock, or backorder);
+     * for products without variants the product's own stock decides. Backs the {@code inStock}
+     * catalog filter.
+     */
+    @Field(type = FieldType.Boolean)
+    private boolean inStock;
+
+    /**
+     * False when the owning marketplace vendor is not APPROVED (e.g. SUSPENDED or OFFBOARDED), so
+     * marketplace search can hide their listings without a join. Always true for first-party and
+     * non-marketplace products.
+     */
+    @Field(type = FieldType.Boolean)
+    private boolean vendorActive = true;
 }

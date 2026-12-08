@@ -4,9 +4,7 @@ import backend.kafka.workers.ProductIndexingService;
 import backend.kafka.workers.ReviewIndexingService;
 import backend.models.core.IndexingFailure;
 import backend.models.enums.IndexingFailureStatus;
-import backend.repositories.BundleRepository;
 import backend.repositories.IndexingFailureRepository;
-import backend.repositories.ProductRepository;
 import backend.repositories.ProductReviewRepository;
 import backend.repositories.ReviewMediaRepository;
 import org.slf4j.Logger;
@@ -25,8 +23,6 @@ public class IndexingRetryScheduler {
     private static final int MAX_ATTEMPTS = 5;
 
     private final IndexingFailureRepository failureRepository;
-    private final ProductRepository productRepository;
-    private final BundleRepository bundleRepository;
     private final ProductReviewRepository reviewRepository;
     private final ReviewMediaRepository mediaRepository;
     private final ProductIndexingService productIndexingService;
@@ -34,15 +30,11 @@ public class IndexingRetryScheduler {
 
     public IndexingRetryScheduler(
             IndexingFailureRepository failureRepository,
-            ProductRepository productRepository,
-            BundleRepository bundleRepository,
             ProductReviewRepository reviewRepository,
             ReviewMediaRepository mediaRepository,
             ProductIndexingService productIndexingService,
             ReviewIndexingService reviewIndexingService) {
         this.failureRepository = failureRepository;
-        this.productRepository = productRepository;
-        this.bundleRepository = bundleRepository;
         this.reviewRepository = reviewRepository;
         this.mediaRepository = mediaRepository;
         this.productIndexingService = productIndexingService;
@@ -74,6 +66,25 @@ public class IndexingRetryScheduler {
         }
     }
 
+    /**
+     * Operator re-drive: attempts {@code f} immediately. On success the row is deleted; on failure
+     * it returns to PENDING with a fresh attempt budget so the scheduler keeps retrying it.
+     *
+     * @return true when the document was written
+     */
+    public boolean redrive(IndexingFailure f) {
+        boolean succeeded = attempt(f);
+        if (succeeded) {
+            failureRepository.delete(f);
+            return true;
+        }
+        f.setStatus(IndexingFailureStatus.PENDING);
+        f.setAttempts(1);
+        f.setLastAttemptAt(Instant.now());
+        failureRepository.save(f);
+        return false;
+    }
+
     @Scheduled(cron = "${app.elasticsearch.full-reindex.cron:0 0 3 * * SUN}")
     public void weeklyFullReindex() {
         log.info("[SEARCH INDEX] Scheduled full reindex started");
@@ -99,23 +110,26 @@ public class IndexingRetryScheduler {
         }
     }
 
-    private boolean attempt(IndexingFailure f) {
+    /**
+     * Re-drives one failure synchronously: returns true only once Elasticsearch accepted the
+     * write. Product/bundle INDEX is state-based — a row that no longer exists in PostgreSQL is
+     * removed from the index rather than counted as a no-op success.
+     */
+    boolean attempt(IndexingFailure f) {
         try {
             switch (f.getDocumentType()) {
                 case "PRODUCT" -> {
                     if ("INDEX".equals(f.getOperation())) {
-                        productRepository.findById(f.getDocumentId())
-                                .ifPresent(p -> productIndexingService.indexProduct(p, f.getCompanyId()));
+                        productIndexingService.syncProducts(List.of(f.getDocumentId()));
                     } else {
-                        productIndexingService.removeProduct(f.getDocumentId());
+                        productIndexingService.deleteProducts(List.of(f.getDocumentId()));
                     }
                 }
                 case "BUNDLE" -> {
                     if ("INDEX".equals(f.getOperation())) {
-                        bundleRepository.findById(f.getDocumentId())
-                                .ifPresent(b -> productIndexingService.indexBundle(b));
+                        productIndexingService.syncBundles(List.of(f.getDocumentId()));
                     } else {
-                        productIndexingService.removeBundle(f.getDocumentId());
+                        productIndexingService.deleteBundles(List.of(f.getDocumentId()));
                     }
                 }
                 case "REVIEW" -> {

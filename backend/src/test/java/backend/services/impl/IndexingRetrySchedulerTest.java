@@ -3,14 +3,9 @@ package backend.services.impl;
 import backend.kafka.workers.ProductIndexingService;
 import backend.kafka.workers.ReviewIndexingService;
 import backend.models.core.IndexingFailure;
-import backend.models.core.Product;
-import backend.models.core.Company;
-import backend.models.core.ProductBundle;
 import backend.models.core.ProductReview;
 import backend.models.enums.IndexingFailureStatus;
-import backend.repositories.BundleRepository;
 import backend.repositories.IndexingFailureRepository;
-import backend.repositories.ProductRepository;
 import backend.repositories.ProductReviewRepository;
 import backend.repositories.ReviewMediaRepository;
 import backend.testutil.TestIds;
@@ -22,12 +17,16 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class IndexingRetrySchedulerTest {
@@ -36,8 +35,6 @@ class IndexingRetrySchedulerTest {
     private static final UUID COMPANY_ID = TestIds.uuid(2);
 
     private IndexingFailureRepository failureRepository;
-    private ProductRepository         productRepository;
-    private BundleRepository          bundleRepository;
     private ProductReviewRepository   reviewRepository;
     private ReviewMediaRepository     mediaRepository;
     private ProductIndexingService    productIndexingService;
@@ -48,15 +45,12 @@ class IndexingRetrySchedulerTest {
     @BeforeEach
     void setUp() {
         failureRepository      = mock(IndexingFailureRepository.class);
-        productRepository      = mock(ProductRepository.class);
-        bundleRepository       = mock(BundleRepository.class);
         reviewRepository       = mock(ProductReviewRepository.class);
         mediaRepository        = mock(ReviewMediaRepository.class);
         productIndexingService = mock(ProductIndexingService.class);
         reviewIndexingService  = mock(ReviewIndexingService.class);
 
-        scheduler = new IndexingRetryScheduler(failureRepository, productRepository,
-                bundleRepository, reviewRepository, mediaRepository,
+        scheduler = new IndexingRetryScheduler(failureRepository, reviewRepository, mediaRepository,
                 productIndexingService, reviewIndexingService);
     }
 
@@ -68,134 +62,104 @@ class IndexingRetrySchedulerTest {
 
         scheduler.retryFailedIndexing();
 
-        verify(productIndexingService, never()).indexProduct(any(), any());
-        verify(productIndexingService, never()).removeProduct(any());
+        verifyNoInteractions(productIndexingService);
     }
 
     @Test
-    void retryFailedIndexing_productIndexSuccess_deletesFailureRecord() {
+    void productIndex_isSyncedFromTheDatabase_andRecordDeletedOnSuccess() {
         IndexingFailure f = failure("PRODUCT", "INDEX", 0);
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
 
-        Product product = new Product();
-        product.setId(DOC_ID);
-        Company company = new Company();
-        company.setId(COMPANY_ID);
-        product.setCompany(company);
-        when(productRepository.findById(DOC_ID)).thenReturn(Optional.of(product));
-
         scheduler.retryFailedIndexing();
 
-        verify(productIndexingService).indexProduct(eq(product), eq(COMPANY_ID));
+        // State-based: syncProducts indexes the row, or removes the document if the product is gone.
+        verify(productIndexingService).syncProducts(List.of(DOC_ID));
         verify(failureRepository).delete(f);
     }
 
     @Test
-    void retryFailedIndexing_productDeleteSuccess_deletesFailureRecord() {
-        IndexingFailure f = failure("PRODUCT", "DELETE", 0);
+    void productRemove_deletesDocument() {
+        IndexingFailure f = failure("PRODUCT", "REMOVE", 0);
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
 
         scheduler.retryFailedIndexing();
 
-        verify(productIndexingService).removeProduct(DOC_ID);
+        verify(productIndexingService).deleteProducts(List.of(DOC_ID));
         verify(failureRepository).delete(f);
     }
 
     @Test
-    void retryFailedIndexing_reviewIndexThrows_savesWithIncrementedAttempts() {
-        IndexingFailure f = failure("REVIEW", "INDEX", 1);
+    void productIndexFailure_isNotCountedAsSuccess() {
+        IndexingFailure f = failure("PRODUCT", "INDEX", 1);
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
-
-        ProductReview review = new ProductReview();
-        review.setId(DOC_ID);
-        when(reviewRepository.findById(DOC_ID)).thenReturn(Optional.of(review));
-        when(mediaRepository.countByReviewId(DOC_ID)).thenReturn(0L);
-        org.mockito.Mockito.doThrow(new RuntimeException("ES down"))
-                .when(reviewIndexingService).indexReview(any(), any(Boolean.class));
+        doThrow(new RuntimeException("ES down")).when(productIndexingService).syncProducts(any());
 
         scheduler.retryFailedIndexing();
 
         verify(failureRepository, never()).delete(any());
         verify(failureRepository).save(f);
         assertEquals(2, f.getAttempts());
+        assertEquals(IndexingFailureStatus.PENDING, f.getStatus());
     }
 
     @Test
-    void retryFailedIndexing_maxAttemptsReached_setsExhausted() {
-        IndexingFailure f = failure("REVIEW", "INDEX", 4); // MAX_ATTEMPTS - 1 = 4
+    void failureOnLastAttempt_setsExhausted() {
+        IndexingFailure f = failure("PRODUCT", "INDEX", 4); // becomes 5 = MAX_ATTEMPTS
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
-        when(reviewRepository.findById(DOC_ID)).thenReturn(Optional.empty()); // not found → attempt returns true
+        doThrow(new RuntimeException("ES down")).when(productIndexingService).syncProducts(any());
 
         scheduler.retryFailedIndexing();
 
-        // attempt succeeds (product not found → ifPresent no-op returns true), deletes
-        verify(failureRepository).delete(f);
+        assertEquals(IndexingFailureStatus.EXHAUSTED, f.getStatus());
+        verify(failureRepository).save(f);
     }
 
     @Test
-    void retryFailedIndexing_unknownDocumentType_savesWithoutDeletion() {
-        IndexingFailure f = failure("UNKNOWN", "INDEX", 0);
+    void bundleIndexAndRemove_useBundleMethods() {
+        IndexingFailure index = failure("BUNDLE", "INDEX", 0);
+        IndexingFailure remove = failure("BUNDLE", "REMOVE", 0);
+        when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(index, remove));
+
+        scheduler.retryFailedIndexing();
+
+        verify(productIndexingService).syncBundles(List.of(DOC_ID));
+        verify(productIndexingService).deleteBundles(List.of(DOC_ID));
+        verify(failureRepository).delete(index);
+        verify(failureRepository).delete(remove);
+    }
+
+    @Test
+    void reviewIndexThrows_savesWithIncrementedAttempts() {
+        IndexingFailure f = failure("REVIEW", "INDEX", 1);
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
+        ProductReview review = new ProductReview();
+        review.setId(DOC_ID);
+        when(reviewRepository.findById(DOC_ID)).thenReturn(Optional.of(review));
+        doThrow(new RuntimeException("ES down")).when(reviewIndexingService).indexReview(any(), any(Boolean.class));
 
         scheduler.retryFailedIndexing();
 
         verify(failureRepository, never()).delete(any());
-        verify(failureRepository).save(f);
-    }
-
-    // ─── weeklyFullReindex ────────────────────────────────────────────────────
-
-    @Test
-    void weeklyFullReindex_callsReindexAll() {
-        scheduler.weeklyFullReindex();
-
-        verify(productIndexingService).reindexAll();
-    }
-
-    // ─── surfaceExhaustedFailures ─────────────────────────────────────────────
-
-    @Test
-    void surfaceExhaustedFailures_zeroExhausted_noThrow() {
-        when(failureRepository.countByStatus(IndexingFailureStatus.EXHAUSTED)).thenReturn(0L);
-
-        scheduler.surfaceExhaustedFailures(); // just verify no exception
+        assertEquals(2, f.getAttempts());
     }
 
     @Test
-    void surfaceExhaustedFailures_someExhausted_noThrow() {
-        when(failureRepository.countByStatus(IndexingFailureStatus.EXHAUSTED)).thenReturn(3L);
-
-        scheduler.surfaceExhaustedFailures(); // logs a warn, must not throw
-    }
-
-    @Test
-    void retryFailedIndexing_bundleIndexSuccess_deletesFailureRecord() {
-        IndexingFailure f = failure("BUNDLE", "INDEX", 0);
+    void reviewIndexWithMedia_passesHasMediaTrue() {
+        IndexingFailure f = failure("REVIEW", "INDEX", 0);
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
-
-        ProductBundle bundle = new ProductBundle();
-        bundle.setId(DOC_ID);
-        when(bundleRepository.findById(DOC_ID)).thenReturn(Optional.of(bundle));
+        ProductReview review = new ProductReview();
+        review.setId(DOC_ID);
+        when(reviewRepository.findById(DOC_ID)).thenReturn(Optional.of(review));
+        when(mediaRepository.countByReviewId(DOC_ID)).thenReturn(2L);
 
         scheduler.retryFailedIndexing();
 
-        verify(productIndexingService).indexBundle(bundle);
+        verify(reviewIndexingService).indexReview(eq(review), eq(true));
         verify(failureRepository).delete(f);
     }
 
     @Test
-    void retryFailedIndexing_bundleDeleteSuccess_deletesFailureRecord() {
-        IndexingFailure f = failure("BUNDLE", "DELETE", 0);
-        when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
-
-        scheduler.retryFailedIndexing();
-
-        verify(productIndexingService).removeBundle(DOC_ID);
-        verify(failureRepository).delete(f);
-    }
-
-    @Test
-    void retryFailedIndexing_reviewDeleteSuccess_deletesFailureRecord() {
+    void reviewDelete_removesReview() {
         IndexingFailure f = failure("REVIEW", "DELETE", 0);
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
 
@@ -206,37 +170,56 @@ class IndexingRetrySchedulerTest {
     }
 
     @Test
-    void retryFailedIndexing_failureAfterMaxAttempts_setsExhaustedStatus() {
-        IndexingFailure f = failure("REVIEW", "INDEX", 4); // will become 5 = MAX_ATTEMPTS
+    void unknownDocumentType_savesWithoutDeletion() {
+        IndexingFailure f = failure("UNKNOWN", "INDEX", 0);
         when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
-        ProductReview review = new ProductReview();
-        review.setId(DOC_ID);
-        when(reviewRepository.findById(DOC_ID)).thenReturn(Optional.of(review));
-        when(mediaRepository.countByReviewId(DOC_ID)).thenReturn(0L);
-        // Throw so attempt() returns false
-        org.mockito.Mockito.doThrow(new RuntimeException("ES down"))
-                .when(reviewIndexingService).indexReview(any(), any(Boolean.class));
 
         scheduler.retryFailedIndexing();
 
-        assertEquals(IndexingFailureStatus.EXHAUSTED, f.getStatus());
+        verify(failureRepository, never()).delete(any());
+        verify(failureRepository).save(f);
+    }
+
+    // ─── redrive (admin) ──────────────────────────────────────────────────────
+
+    @Test
+    void redrive_success_deletesRecord() {
+        IndexingFailure f = failure("PRODUCT", "INDEX", 5);
+        f.setStatus(IndexingFailureStatus.EXHAUSTED);
+
+        assertTrue(scheduler.redrive(f));
+
+        verify(productIndexingService).syncProducts(List.of(DOC_ID));
+        verify(failureRepository).delete(f);
+    }
+
+    @Test
+    void redrive_failure_returnsToPendingWithFreshBudget() {
+        IndexingFailure f = failure("PRODUCT", "INDEX", 5);
+        f.setStatus(IndexingFailureStatus.EXHAUSTED);
+        doThrow(new RuntimeException("ES down")).when(productIndexingService).syncProducts(any());
+
+        assertFalse(scheduler.redrive(f));
+
+        assertEquals(IndexingFailureStatus.PENDING, f.getStatus());
+        assertEquals(1, f.getAttempts());
         verify(failureRepository).save(f);
         verify(failureRepository, never()).delete(any());
     }
 
+    // ─── weeklyFullReindex / heartbeat ────────────────────────────────────────
+
     @Test
-    void retryFailedIndexing_reviewIndexWithMedia_passesHasMediaTrue() {
-        IndexingFailure f = failure("REVIEW", "INDEX", 0);
-        when(failureRepository.findAllByStatusAndAttemptsLessThan(any(), anyInt())).thenReturn(List.of(f));
-        ProductReview review = new ProductReview();
-        review.setId(DOC_ID);
-        when(reviewRepository.findById(DOC_ID)).thenReturn(Optional.of(review));
-        when(mediaRepository.countByReviewId(DOC_ID)).thenReturn(2L); // hasMedia = true
+    void weeklyFullReindex_callsReindexAll() {
+        scheduler.weeklyFullReindex();
+        verify(productIndexingService).reindexAll();
+    }
 
-        scheduler.retryFailedIndexing();
-
-        verify(reviewIndexingService).indexReview(eq(review), eq(true));
-        verify(failureRepository).delete(f);
+    @Test
+    void surfaceExhaustedFailures_doesNotThrow() {
+        when(failureRepository.countByStatus(IndexingFailureStatus.EXHAUSTED)).thenReturn(0L, 3L);
+        scheduler.surfaceExhaustedFailures();
+        scheduler.surfaceExhaustedFailures();
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────

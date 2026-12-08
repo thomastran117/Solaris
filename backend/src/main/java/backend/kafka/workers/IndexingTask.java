@@ -1,27 +1,25 @@
 package backend.kafka.workers;
 
-import backend.models.core.Product;
-import backend.models.core.ProductBundle;
-
 import java.util.UUID;
 
 /**
- * Sealed work-item type submitted to the ProductIndexingService queue.
- * Each variant represents one indexing or removal operation for a product or bundle.
+ * Sealed work-item type submitted to the ProductIndexingService bulk-reindex queue.
+ *
+ * <p>Tasks carry identifiers only. Workers re-read the current PostgreSQL row when they build the
+ * document, so a queued task can never write a stale snapshot and never holds a detached entity
+ * (whose lazy associations would be unreadable on a worker thread).
  */
 sealed interface IndexingTask
         permits IndexingTask.IndexProduct, IndexingTask.RemoveProduct,
                 IndexingTask.IndexBundle, IndexingTask.RemoveBundle {
 
-    /**
-     * companyId is captured from the entity while it is still loaded in the calling
-     * JPA session — this prevents LazyInitializationException in worker threads.
-     */
-    record IndexProduct(Product product, UUID companyId) implements IndexingTask {}
+    UUID id();
 
-    record RemoveProduct(UUID productId) implements IndexingTask {}
+    record IndexProduct(UUID id) implements IndexingTask {}
 
-    record IndexBundle(ProductBundle bundle) implements IndexingTask {}
+    record RemoveProduct(UUID id) implements IndexingTask {}
 
-    record RemoveBundle(UUID bundleId) implements IndexingTask {}
+    record IndexBundle(UUID id) implements IndexingTask {}
+
+    record RemoveBundle(UUID id) implements IndexingTask {}
 }

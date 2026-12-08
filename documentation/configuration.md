@@ -150,9 +150,15 @@ Keep `SPRING_JPA_HIBERNATE_DDL_AUTO=validate`. Flyway is the only schema owner.
 | `ES_RETRY_INTERVAL_MS`                                                             | Failed indexing retry schedule       |
 | `ES_FULL_REINDEX_CRON`                                                             | Optional scheduled full reindex      |
 | `ES_VERSIONING_ENABLED`                                                            | Versioned-index alias strategy       |
-| `ACTIVITY_TRACKING_ENABLED`                                                        | Global activity publishing switch    |
+| `ACTIVITY_TRACKING_ENABLED`                                                        | Global activity publishing switch (does not affect search indexing) |
+| `SEARCH_OUTBOX_RELAY_ENABLED`                                                      | Relay search-index outbox rows to Kafka (default `true`) |
+| `SEARCH_OUTBOX_RELAY_INTERVAL_MS`, `SEARCH_OUTBOX_BATCH_SIZE`                      | Relay polling interval (default 1000) and rows claimed per batch (default 200) |
+| `SEARCH_OUTBOX_SEND_TIMEOUT_MS`                                                    | Broker acknowledgement wait per batch (default 10000) |
+| `SEARCH_OUTBOX_RETENTION_DAYS`, `SEARCH_OUTBOX_CLEANUP_CRON`                       | How long published rows are kept (default 7 days) and when they are purged |
 
 Kafka serializers, consumers, and topic names are defined in `application.properties`. Change topic configuration together with every producer, consumer, and operational deployment that relies on it.
+
+Producers must emit `__TypeId__` headers (`spring.json.add.type.headers=true` with the shared type mapping): every consumer resolves the payload class from that header. Consumers deserialize through `ErrorHandlingDeserializer`, so an unreadable record is routed to the error handler instead of blocking its partition.
 
 ## Commerce and Risk Tuning
 

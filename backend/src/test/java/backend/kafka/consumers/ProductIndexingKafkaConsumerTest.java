@@ -4,137 +4,102 @@ import backend.events.activity.BundleChangedEvent;
 import backend.events.activity.ChangeType;
 import backend.events.activity.ProductChangedEvent;
 import backend.kafka.workers.ProductIndexingService;
-import backend.models.core.Company;
-import backend.models.core.Product;
-import backend.models.core.ProductBundle;
-import backend.repositories.BundleRepository;
-import backend.repositories.ProductRepository;
 import backend.testutil.TestIds;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
-import java.util.Optional;
+import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 class ProductIndexingKafkaConsumerTest {
 
-    private static final UUID PRODUCT_ID    = TestIds.uuid(1);
-    private static final UUID BUNDLE_ID     = TestIds.uuid(2);
-    private static final UUID MARKETPLACE_ID = TestIds.uuid(3);
-    private static final UUID COMPANY_ID    = TestIds.uuid(4);
+    private static final UUID PRODUCT_ID = TestIds.uuid(1);
+    private static final UUID OTHER_ID   = TestIds.uuid(2);
+    private static final UUID BUNDLE_ID  = TestIds.uuid(3);
 
     private ProductIndexingService indexingService;
-    private ProductRepository      productRepository;
-    private BundleRepository       bundleRepository;
-
     private ProductIndexingKafkaConsumer consumer;
 
     @BeforeEach
     void setUp() {
-        indexingService   = mock(ProductIndexingService.class);
-        productRepository = mock(ProductRepository.class);
-        bundleRepository  = mock(BundleRepository.class);
-        consumer = new ProductIndexingKafkaConsumer(indexingService, productRepository, bundleRepository);
-    }
-
-    // ─── onProductEvent ───────────────────────────────────────────────────────
-
-    @Test
-    void onProductEvent_created_productFound_indexesProduct() {
-        Product product = product();
-        when(productRepository.findByIdWithCompanyOwner(PRODUCT_ID)).thenReturn(Optional.of(product));
-
-        consumer.onProductEvent(productEvent(PRODUCT_ID, ChangeType.CREATED));
-
-        verify(indexingService).indexProduct(product, COMPANY_ID);
+        indexingService = mock(ProductIndexingService.class);
+        consumer = new ProductIndexingKafkaConsumer(indexingService);
     }
 
     @Test
-    void onProductEvent_updated_productFound_indexesProduct() {
-        Product product = product();
-        when(productRepository.findByIdWithCompanyOwner(PRODUCT_ID)).thenReturn(Optional.of(product));
+    void productBatch_syncsEveryDistinctProduct_regardlessOfChangeType() {
+        consumer.onProductEvents(List.of(
+                productRecord(PRODUCT_ID, ChangeType.UPDATED),
+                productRecord(OTHER_ID, ChangeType.DELETED),
+                productRecord(PRODUCT_ID, ChangeType.REFRESHED)));
 
-        consumer.onProductEvent(productEvent(PRODUCT_ID, ChangeType.UPDATED));
-
-        verify(indexingService).indexProduct(product, COMPANY_ID);
+        assertThat(syncedProducts()).containsExactly(PRODUCT_ID, OTHER_ID);
     }
 
     @Test
-    void onProductEvent_deleted_removesProduct() {
-        consumer.onProductEvent(productEvent(PRODUCT_ID, ChangeType.DELETED));
+    void productRecord_withUndeserializablePayload_isStillSyncedByKey() {
+        // ErrorHandlingDeserializer delivers a null value when the payload can't be parsed.
+        consumer.onProductEvents(List.of(new ConsumerRecord<>("product-events", 0, 7L, PRODUCT_ID.toString(), null)));
 
-        verify(indexingService).removeProduct(PRODUCT_ID);
-        verify(productRepository, never()).findByIdWithCompanyOwner(any());
+        assertThat(syncedProducts()).containsExactly(PRODUCT_ID);
     }
 
     @Test
-    void onProductEvent_created_productNotFound_doesNotIndex() {
-        when(productRepository.findByIdWithCompanyOwner(PRODUCT_ID)).thenReturn(Optional.empty());
+    void productRecord_withoutKey_fallsBackToPayloadId() {
+        Object payload = new ProductChangedEvent(PRODUCT_ID, null, ChangeType.UPDATED, Instant.now());
+        consumer.onProductEvents(List.of(new ConsumerRecord<>("product-events", 0, 1L, null, payload)));
 
-        consumer.onProductEvent(productEvent(PRODUCT_ID, ChangeType.CREATED));
-
-        verify(indexingService, never()).indexProduct(any(), any());
-    }
-
-    // ─── onBundleEvent ────────────────────────────────────────────────────────
-
-    @Test
-    void onBundleEvent_created_bundleFound_indexesBundle() {
-        ProductBundle bundle = bundle();
-        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.of(bundle));
-
-        consumer.onBundleEvent(bundleEvent(BUNDLE_ID, ChangeType.CREATED));
-
-        verify(indexingService).indexBundle(bundle);
+        assertThat(syncedProducts()).containsExactly(PRODUCT_ID);
     }
 
     @Test
-    void onBundleEvent_deleted_removesBundle() {
-        consumer.onBundleEvent(bundleEvent(BUNDLE_ID, ChangeType.DELETED));
+    void recordWithNoUsableId_isSkipped() {
+        consumer.onProductEvents(List.of(
+                new ConsumerRecord<>("product-events", 0, 1L, "not-a-uuid", null),
+                productRecord(PRODUCT_ID, ChangeType.UPDATED)));
 
-        verify(indexingService).removeBundle(BUNDLE_ID);
-        verify(bundleRepository, never()).findById(any());
+        assertThat(syncedProducts()).containsExactly(PRODUCT_ID);
     }
 
     @Test
-    void onBundleEvent_created_bundleNotFound_doesNotIndex() {
-        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.empty());
+    void elasticsearchFailure_propagatesToTheContainerErrorHandler() {
+        doThrow(new RuntimeException("ES down")).when(indexingService).syncProducts(any());
 
-        consumer.onBundleEvent(bundleEvent(BUNDLE_ID, ChangeType.CREATED));
-
-        verify(indexingService, never()).indexBundle(any());
+        assertThatThrownBy(() -> consumer.onProductEvents(List.of(productRecord(PRODUCT_ID, ChangeType.UPDATED))))
+                .hasMessage("ES down");
     }
 
-    // ─── Helpers ──────────────────────────────────────────────────────────────
+    @Test
+    void bundleBatch_syncsBundles() {
+        Object payload = new BundleChangedEvent(BUNDLE_ID, ChangeType.DELETED, Instant.now());
+        consumer.onBundleEvents(List.of(new ConsumerRecord<>("bundle-events", 0, 1L, BUNDLE_ID.toString(), payload)));
 
-    private Product product() {
-        Company company = new Company();
-        company.setId(COMPANY_ID);
-
-        Product p = new Product();
-        p.setId(PRODUCT_ID);
-        p.setCompany(company);
-        return p;
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<UUID>> ids = ArgumentCaptor.forClass(Collection.class);
+        verify(indexingService).syncBundles(ids.capture());
+        assertThat(ids.getValue()).containsExactly(BUNDLE_ID);
     }
 
-    private ProductBundle bundle() {
-        ProductBundle b = new ProductBundle();
-        b.setId(BUNDLE_ID);
-        return b;
+    private ConsumerRecord<String, Object> productRecord(UUID id, ChangeType type) {
+        return new ConsumerRecord<>("product-events", 0, 0L, id.toString(),
+                new ProductChangedEvent(id, null, type, Instant.now()));
     }
 
-    private ProductChangedEvent productEvent(UUID productId, ChangeType type) {
-        return new ProductChangedEvent(productId, MARKETPLACE_ID, type, Instant.now());
-    }
-
-    private BundleChangedEvent bundleEvent(UUID bundleId, ChangeType type) {
-        return new BundleChangedEvent(bundleId, type, Instant.now());
+    @SuppressWarnings("unchecked")
+    private Collection<UUID> syncedProducts() {
+        ArgumentCaptor<Collection<UUID>> ids = ArgumentCaptor.forClass(Collection.class);
+        verify(indexingService).syncProducts(ids.capture());
+        return ids.getValue();
     }
 }

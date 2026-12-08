@@ -56,7 +56,8 @@ class CompanyServiceImplTest {
         storageService      = mock(StorageService.class);
         companyAccessService = mock(CompanyAccessService.class);
         service = new CompanyServiceImpl(companyRepository, membershipRepository,
-                userRepository, storageService, companyAccessService);
+                userRepository, storageService, companyAccessService,
+                org.mockito.Mockito.mock(org.springframework.context.ApplicationEventPublisher.class));
     }
 
     // ─── searchCompanies ─────────────────────────────────────────────────────
