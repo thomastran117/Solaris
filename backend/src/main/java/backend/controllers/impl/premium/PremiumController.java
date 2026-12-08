@@ -6,7 +6,7 @@ import backend.dtos.responses.premium.PortalSessionResponse;
 import backend.dtos.responses.premium.PremiumStatusResponse;
 import backend.exceptions.http.AppHttpException;
 import backend.exceptions.http.InternalServerErrorException;
-import backend.services.intf.CacheService;
+import backend.services.impl.payments.StripeWebhookInbox;
 import backend.services.intf.payments.PaymentService;
 import backend.services.impl.premium.PremiumServiceImpl;
 import org.springframework.http.ResponseEntity;
@@ -25,18 +25,16 @@ import java.util.UUID;
 @RequestMapping("/premium")
 public class PremiumController {
 
-    private static final long STRIPE_EVENT_DEDUP_TTL_SECONDS = 31L * 24 * 60 * 60;
-
     private final PremiumServiceImpl premiumService;
     private final PaymentService paymentService;
-    private final CacheService cacheService;
+    private final StripeWebhookInbox webhookInbox;
 
     public PremiumController(PremiumServiceImpl premiumService,
                              PaymentService paymentService,
-                             CacheService cacheService) {
+                             StripeWebhookInbox webhookInbox) {
         this.premiumService = premiumService;
         this.paymentService = paymentService;
-        this.cacheService = cacheService;
+        this.webhookInbox = webhookInbox;
     }
 
     @GetMapping("/status")
@@ -84,14 +82,11 @@ public class PremiumController {
 
         PaymentService.WebhookEvent event = paymentService.constructPremiumWebhookEvent(payload, sigHeader);
 
-        if (event.eventId() != null && !event.eventId().isBlank()) {
-            String dedupKey = "stripe:premium:event:" + event.eventId();
-            boolean firstDelivery = cacheService.tryLock(dedupKey, "1", STRIPE_EVENT_DEDUP_TTL_SECONDS);
-            if (!firstDelivery) {
-                return ResponseEntity.ok().build();
-            }
-        }
+        webhookInbox.process(StripeWebhookInbox.PREMIUM, event, () -> dispatch(event));
+        return ResponseEntity.ok().build();
+    }
 
+    private void dispatch(PaymentService.WebhookEvent event) {
         switch (event.type()) {
             case "checkout.session.completed" -> {
                 String customerId    = event.metadata().get("customerId");
@@ -120,8 +115,6 @@ public class PremiumController {
                 }
             }
         }
-
-        return ResponseEntity.ok().build();
     }
 
     private UUID resolveUserId() {

@@ -102,6 +102,7 @@ import backend.repositories.LocationStockRepository;
 import backend.repositories.OrderCompensationRepository;
 import backend.repositories.OrderPaymentView;
 import backend.repositories.OrderRepository;
+import backend.repositories.OrderRequestRepository;
 import backend.repositories.ProductRepository;
 import backend.repositories.ProductVariantRepository;
 import backend.repositories.FailedPaymentAttemptRepository;
@@ -244,6 +245,7 @@ public class OrderServiceImpl implements OrderService {
     private final CompanyAccessService companyAccessService;
     private final OrderFulfillmentEventPublisher fulfillmentEventPublisher;
     private final TrackingService trackingService;
+    private final OrderRequestRepository orderRequestRepository;
     private backend.kafka.producers.NotificationEventPublisher notificationEventPublisher;
     private OutboundWebhookEventPublisher outboundWebhookEventPublisher;
     private backend.services.intf.marketing.WorkflowEnrollmentService workflowEnrollmentService;
@@ -294,7 +296,8 @@ public class OrderServiceImpl implements OrderService {
             ActivityEventPublisher activityEventPublisher,
             CompanyAccessService companyAccessService,
             OrderFulfillmentEventPublisher fulfillmentEventPublisher,
-            TrackingService trackingService) {
+            TrackingService trackingService,
+            OrderRequestRepository orderRequestRepository) {
         this.orderRepository = orderRepository;
         this.compensationRepository = compensationRepository;
         this.productRepository = productRepository;
@@ -336,6 +339,7 @@ public class OrderServiceImpl implements OrderService {
         this.companyAccessService = companyAccessService;
         this.fulfillmentEventPublisher = fulfillmentEventPublisher;
         this.trackingService = trackingService;
+        this.orderRequestRepository = orderRequestRepository;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -420,7 +424,22 @@ public class OrderServiceImpl implements OrderService {
      */
     @Override
     public OrderResponse createOrder(UUID userId, CreateOrderRequest request) {
-        OrderReservation reservation = self().reserveOrder(userId, request);
+        return createOrder(userId, request, null);
+    }
+
+    @Override
+    public OrderResponse createOrder(UUID userId, CreateOrderRequest request, String idempotencyKey) {
+        OrderReservation reservation;
+        if (StringUtils.hasText(idempotencyKey)) {
+            reservation = self().reserveOrderOnce(userId, request, idempotencyKey);
+            if (reservation == null) {
+                // The same request was already committed, possibly a moment ago by a double click.
+                return findOrderForKey(userId, request, idempotencyKey)
+                        .orElseThrow(() -> new ConflictException("Your order could not be placed. Please try again."));
+            }
+        } else {
+            reservation = self().reserveOrder(userId, request);
+        }
         // Terminal outcome inside T1 (e.g. order parked UNDER_REVIEW) needs no PaymentIntent.
         if (reservation.response() != null) {
             return reservation.response();
@@ -465,6 +484,62 @@ public class OrderServiceImpl implements OrderService {
             log.warn("[ORDER] Failed to send receipt email for order {}: {}", reserved.getId(), e.getMessage());
         }
         return response;
+    }
+
+    /**
+     * {@link #reserveOrder} guarded by the key. The claim comes first, so a concurrent duplicate
+     * waits for this transaction before it touches any stock.
+     *
+     * @return null when the key has already been used
+     */
+    @Transactional
+    public OrderReservation reserveOrderOnce(UUID userId, CreateOrderRequest request, String idempotencyKey) {
+        UUID claimId = UUID.randomUUID();
+        int claimed = orderRequestRepository.claim(claimId, OrderRequestKeys.userScope(userId),
+                OrderRequestKeys.keyHash(idempotencyKey), OrderRequestKeys.fingerprint(request), Instant.now());
+        if (claimed == 0) return null;
+
+        OrderReservation reservation = reserveOrder(userId, request);
+        orderRequestRepository.linkOrder(claimId, reservation.response() != null
+                ? reservation.response().getId() : reservation.order().getId());
+        return reservation;
+    }
+
+    @Override
+    public java.util.Optional<OrderResponse> findOrderForKey(UUID userId, CreateOrderRequest request,
+                                                             String idempotencyKey) {
+        if (!StringUtils.hasText(idempotencyKey)) return java.util.Optional.empty();
+        return orderRequestRepository
+                .findByScopeAndKeyHash(OrderRequestKeys.userScope(userId), OrderRequestKeys.keyHash(idempotencyKey))
+                .map(prior -> {
+                    if (!prior.getRequestHash().equals(OrderRequestKeys.fingerprint(request))) {
+                        throw new ConflictException("This Idempotency-Key was already used for a different order");
+                    }
+                    return resumeOrder(prior.getOrderId(), userId);
+                });
+    }
+
+    /**
+     * Returns an order that was already created, first finishing its payment setup if the server
+     * stopped in between. The original request may still be doing the same: Stripe gives both the
+     * same intent, and a failure here leaves the order alone because it is not ours to close.
+     */
+    private OrderResponse resumeOrder(UUID orderId, UUID userId) {
+        OrderPaymentView view = orderRepository.findPaymentViewByIdAndUserId(orderId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        if (view.status() == OrderStatus.RESERVED && view.paymentIntentId() == null) {
+            try {
+                Order order = orderRepository.findById(orderId).orElseThrow();
+                PaymentIntentResult intent = paymentService.createPaymentIntent(
+                        MoneyUtil.toCents(order.getTotalAmount()), order.getCurrency(), null,
+                        Map.of("user_id", String.valueOf(userId), "order_id", String.valueOf(orderId)));
+                return self().attachPaymentIntent(order, intent);
+            } catch (RuntimeException e) {
+                log.warn("[ORDER] Could not finish payment setup of order {}: {}", orderId, e.getMessage());
+                throw new ConflictException("Your order is still being processed. Please try again in a moment.");
+            }
+        }
+        return getOrder(orderId, userId);
     }
 
     /**
@@ -1453,9 +1528,17 @@ public class OrderServiceImpl implements OrderService {
      * Transaction T2 of {@link #createOrder}: persists the PaymentIntent id/client-secret on the
      * already-RESERVED order. Runs after the Stripe call has returned, so no external work happens
      * inside this transaction; the receipt email is sent best-effort by the caller after commit.
+     * Repeating it with the same intent changes nothing: a retried request may have got here first.
      */
     @Transactional
-    public OrderResponse attachPaymentIntent(Order order, PaymentIntentResult paymentIntent) {
+    public OrderResponse attachPaymentIntent(Order reserved, PaymentIntentResult paymentIntent) {
+        Order order = orderRepository.findFreshForUpdate(reserved.getId()).orElse(reserved);
+        if (paymentIntent.id().equals(order.getPaymentIntentId())) {
+            return toResponse(order);
+        }
+        if (order.getStatus() != OrderStatus.RESERVED || order.getPaymentIntentId() != null) {
+            throw new ConflictException("The order can no longer be paid (status: " + order.getStatus() + ")");
+        }
         order.setPaymentIntentId(paymentIntent.id());
         order.setPaymentClientSecret(paymentIntent.clientSecret());
         // Persist the intent only — the receipt email is sent best-effort by the caller after this
@@ -1467,10 +1550,16 @@ public class OrderServiceImpl implements OrderService {
 
     /**
      * Compensation path when the payment step fails after {@link #reserveOrder} has committed:
-     * marks the order FAILED and releases everything it held, all in one transaction.
+     * marks the order FAILED and releases everything it held, all in one transaction. Does nothing
+     * if the order was closed meanwhile, or if a retried request has already made it payable.
      */
     @Transactional
-    public void failReservedOrder(Order order, String reason) {
+    public void failReservedOrder(Order reserved, String reason) {
+        Order order = orderRepository.findFreshForUpdate(reserved.getId()).orElse(reserved);
+        if (order.getStatus() != OrderStatus.RESERVED || order.getPaymentIntentId() != null) {
+            log.info("[ORDER] Order {} was settled by another request; not failing it", order.getId());
+            return;
+        }
         order.setStatus(OrderStatus.FAILED);
         order.setFailureReason(truncate(reason, 500));
         order.setCompensated(true);
@@ -1478,8 +1567,8 @@ public class OrderServiceImpl implements OrderService {
         // fresh order for the quote, rather than the idempotency lookup handing back this dead order
         // (no-op for non-quote orders, where b2bQuoteId is already null).
         order.setB2bQuoteId(null);
-        // Saved first: a stale @Version (the order was cancelled meanwhile) must stop us before
-        // any stock is restored a second time.
+        // Likewise the Idempotency-Key: nothing was charged, so the buyer may try again with it.
+        orderRequestRepository.releaseForOrder(order.getId());
         orderRepository.save(order);
         releaseHeldOrder(order, "payment setup failure");
     }
@@ -1924,6 +2013,18 @@ public class OrderServiceImpl implements OrderService {
         // Feeds the failed-payment velocity signal.
         recordFailedPaymentAttempt(order, paymentIntentId, "Payment failed via webhook");
         recordHistory(order, OrderHistoryEventType.NOTE, null, "Payment attempt failed");
+    }
+
+    /**
+     * Records a payment whose webhook never arrived. Changes nothing unless Stripe reports it as
+     * collected. Called by {@link OrderCompensationScheduler}, outside any transaction.
+     */
+    public void reconcilePayment(OrderPaymentView view) {
+        PaymentIntentResult intent = paymentService.retrievePaymentIntent(view.paymentIntentId());
+        if ("succeeded".equals(intent.status())) {
+            log.warn("[RECONCILE] Order {} was paid but its webhook never arrived", view.id());
+            runQueuedRefund(self().recordCollectedPayment(view.id(), intent));
+        }
     }
 
     /**
@@ -4057,6 +4158,10 @@ public class OrderServiceImpl implements OrderService {
      */
     @Transactional
     public void cancelOrphanedIntent(UUID orderId, String intentId) {
+        if (orderRepository.findPaymentViewById(orderId)
+                .filter(view -> intentId.equals(view.paymentIntentId())).isPresent()) {
+            return; // not orphaned: a retried request attached the same intent
+        }
         Order order = orderRepository.findById(orderId).orElse(null);
         try {
             paymentService.cancelPaymentIntent(intentId);

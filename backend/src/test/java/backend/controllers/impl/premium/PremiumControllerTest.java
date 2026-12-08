@@ -4,7 +4,7 @@ import backend.configurations.application.GlobalExceptionHandler;
 import backend.dtos.responses.premium.PremiumStatusResponse;
 import backend.exceptions.http.BadRequestException;
 import backend.models.enums.UserTier;
-import backend.services.intf.CacheService;
+import backend.services.impl.payments.StripeWebhookInbox;
 import backend.services.intf.payments.PaymentService;
 import backend.services.impl.premium.PremiumServiceImpl;
 import backend.testutil.TestIds;
@@ -36,17 +36,21 @@ class PremiumControllerTest {
 
     private PremiumServiceImpl premiumService;
     private PaymentService paymentService;
-    private CacheService cacheService;
+    private StripeWebhookInbox webhookInbox;
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
         premiumService = mock(PremiumServiceImpl.class);
         paymentService = mock(PaymentService.class);
-        cacheService   = mock(CacheService.class);
+        webhookInbox   = mock(StripeWebhookInbox.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            inv.<Runnable>getArgument(2).run();
+            return null;
+        }).when(webhookInbox).process(any(), any(), any());
 
         mockMvc = MockMvcBuilders
-                .standaloneSetup(new PremiumController(premiumService, paymentService, cacheService))
+                .standaloneSetup(new PremiumController(premiumService, paymentService, webhookInbox))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setValidator(new NoOpValidator())
                 .defaultRequest(get("/").accept(MediaType.APPLICATION_JSON))
@@ -134,7 +138,6 @@ class PremiumControllerTest {
                         "evt_1", "checkout.session.completed", "cs_test",
                         "checkout.session",
                         Map.of("customerId", "cus_123", "subscriptionId", "sub_123")));
-        when(cacheService.tryLock(anyString(), anyString(), anyLong())).thenReturn(true);
 
         mockMvc.perform(post("/premium/webhook")
                         .header("Stripe-Signature", "t=123,v1=abc")
@@ -166,7 +169,7 @@ class PremiumControllerTest {
                         "evt_dup", "checkout.session.completed", "cs_test",
                         "checkout.session",
                         Map.of("customerId", "cus_123", "subscriptionId", "sub_123")));
-        when(cacheService.tryLock(anyString(), anyString(), anyLong())).thenReturn(false);
+        org.mockito.Mockito.doNothing().when(webhookInbox).process(any(), any(), any());
 
         mockMvc.perform(post("/premium/webhook")
                         .header("Stripe-Signature", "t=123,v1=abc")

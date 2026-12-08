@@ -169,6 +169,7 @@ See [payment lifecycle](domain-guide.md#payment-lifecycle) for the rules. These 
 | `[REFUND-STUCK]` | A refund failed five times and is no longer retried | Refund the payment intent in Stripe, then set the row's status to `COMPLETED` |
 | `[PAYMENT-MISMATCH]` | Stripe collected a different amount or currency than the order total | The order was failed and refunded automatically. Find out why the amounts differed |
 | `[ORPHAN-PAYMENT]` | A payment arrived for an order that was already closed | Refunded automatically. Occasional entries are normal |
+| `[RECONCILE]` | An order was paid but its webhook never arrived | The order was marked paid. If this repeats, check the endpoint's deliveries in the Stripe dashboard |
 
 Refunds still owed:
 
@@ -180,6 +181,17 @@ order by created_at;
 ```
 
 **First deploy of `V4__order_payment_lifecycle.sql`:** earlier releases left paid orders as `RESERVED` and never released expired ones. The first expiry run after the upgrade settles that backlog with Stripe: collected orders become `PAID` and enter fulfilment, and unpaid ones release their stock. Before deploying, list them with `select id, created_at, payment_intent_id from orders where status = 'RESERVED'`, and cancel or refund any old paid order you no longer want to ship.
+
+Stripe events received for an order, or still failing (kept for 180 days, without payloads):
+
+```sql
+select received_at, endpoint, event_type, event_id, status, attempts
+from stripe_webhook_events
+where order_id = '<order id>' or status <> 'DONE'
+order by received_at;
+```
+
+A `FAILED` event is processed again when Stripe retries it, or at once with `stripe events resend <event id>`. Stripe may retry a delivery that got `409`: another delivery of that event was still running.
 
 `Could not close expired order` repeating for one order usually means Stripe is unreachable. The order keeps its stock until Stripe confirms that the payment can no longer succeed.
 

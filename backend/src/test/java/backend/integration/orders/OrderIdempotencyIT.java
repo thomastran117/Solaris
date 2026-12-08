@@ -1,5 +1,6 @@
 package backend.integration.orders;
 
+import backend.exceptions.http.InternalServerErrorException;
 import backend.integration.AbstractIntegrationIT;
 import backend.models.core.Company;
 import backend.models.core.Order;
@@ -38,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
@@ -166,9 +168,9 @@ class OrderIdempotencyIT extends AbstractIntegrationIT {
     /** Nothing was charged and the stock went back, so the same key must be free to try again. */
     @Test
     void shouldAllowANewAttemptAfterPaymentSetupFailed() throws Exception {
-        when(paymentService.createPaymentIntent(anyLong(), anyString(), any(), any()))
-                .thenThrow(new backend.exceptions.http.InternalServerErrorException())
-                .thenAnswer(inv -> createIntent(inv.getArgument(0), inv.getArgument(1), inv.getArgument(3)));
+        doThrow(new InternalServerErrorException())
+                .doAnswer(inv -> createIntent(inv.getArgument(0), inv.getArgument(1), inv.getArgument(3)))
+                .when(paymentService).createPaymentIntent(anyLong(), anyString(), any(), any());
 
         assertEquals(500, submit(buyer, "key-1", 2).getStatus());
         assertEquals(INITIAL_STOCK, stock());

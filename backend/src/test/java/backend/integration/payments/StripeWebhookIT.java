@@ -155,6 +155,30 @@ class StripeWebhookIT extends AbstractIntegrationIT {
         verify(paymentService, times(1)).retrievePaymentIntent(intentId);
     }
 
+    /** The first delivery died mid-way, leaving its claim behind. */
+    @Test
+    void shouldTakeOverAnEventWhoseProcessingCrashed() throws Exception {
+        String payload = intentEvent("evt_1", "payment_intent.succeeded", Stripe.API_VERSION);
+        jdbcTemplate.update("""
+                insert into stripe_webhook_events
+                    (id, endpoint, event_id, event_type, status, attempts, claim_token, lease_expires_at, received_at)
+                values (gen_random_uuid(), 'ORDERS', 'evt_1', 'payment_intent.succeeded', 'PROCESSING', 1,
+                        gen_random_uuid(), now() + interval '1 minute', now())""");
+        assertEquals(409, deliver(ORDERS, payload));
+
+        jdbcTemplate.update("update stripe_webhook_events set lease_expires_at = now() - interval '1 second'");
+        assertEquals(200, deliver(ORDERS, payload));
+        assertEquals(OrderStatus.PAID, orderStatus());
+    }
+
+    @Test
+    void shouldRecordWhichOrderAnEventBelongsTo() throws Exception {
+        deliver(ORDERS, intentEvent("evt_1", "payment_intent.succeeded", Stripe.API_VERSION));
+
+        assertEquals(orderId, jdbcTemplate.queryForObject(
+                "select order_id from stripe_webhook_events where event_id = 'evt_1' and status = 'DONE'", UUID.class));
+    }
+
     @Test
     void shouldStayPaidWhenAnOlderFailureArrivesLate() throws Exception {
         deliver(ORDERS, intentEvent("evt_2", "payment_intent.succeeded", Stripe.API_VERSION));
