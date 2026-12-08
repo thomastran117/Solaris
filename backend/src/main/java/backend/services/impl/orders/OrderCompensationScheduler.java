@@ -1,31 +1,27 @@
 package backend.services.impl.orders;
 
+import backend.models.core.OrderCompensation;
+import backend.models.enums.CompensationStatus;
+import backend.repositories.OrderCompensationRepository;
+import backend.repositories.OrderRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import backend.models.core.Order;
-import backend.models.core.OrderCompensation;
-import backend.models.enums.CompensationStatus;
-import backend.models.enums.OrderStatus;
-import backend.repositories.OrderCompensationRepository;
-import backend.repositories.OrderRepository;
-import backend.services.intf.promotions.LoyaltyService;
-
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.UUID;
 
 /**
- * Periodically compensates stale orders and retries failed compensation records.
+ * Closes orders whose stock hold has run out and works off queued or failed compensation rows.
  *
  * <ul>
- *   <li><b>Stale orders</b>: RESERVED orders older than {@code app.order.stale-minutes} (default 20)
- *       that were never compensated — their stock is restored and payment intent cancelled.</li>
- *   <li><b>Failed compensations</b>: individual compensation records that failed on first
- *       attempt are retried up to 5 times with each scheduled run.</li>
+ *   <li><b>Expired holds</b>: each order is settled with Stripe first and handled in its own
+ *       transaction, so one that cannot be closed yet does not hold up the others.</li>
+ *   <li><b>Compensation rows</b>: refunds that did not complete right after their order was closed,
+ *       and older failed rows, tried up to five times.</li>
  * </ul>
  */
 @Component
@@ -33,67 +29,51 @@ public class OrderCompensationScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(OrderCompensationScheduler.class);
 
-    private static final int MAX_COMPENSATION_ATTEMPTS = 5;
-
-    @Value("${app.order.stale-minutes:20}")
-    private int staleOrderMinutes;
+    static final int PAGE_SIZE = 200;
+    private static final UUID FIRST_ID = new UUID(0L, 0L);
 
     private final OrderRepository orderRepository;
     private final OrderCompensationRepository compensationRepository;
     private final OrderServiceImpl orderService;
-    private final LoyaltyService loyaltyService;
 
     public OrderCompensationScheduler(
             OrderRepository orderRepository,
             OrderCompensationRepository compensationRepository,
-            OrderServiceImpl orderService,
-            LoyaltyService loyaltyService) {
+            OrderServiceImpl orderService) {
         this.orderRepository = orderRepository;
         this.compensationRepository = compensationRepository;
         this.orderService = orderService;
-        this.loyaltyService = loyaltyService;
     }
 
     @Scheduled(fixedDelayString = "${app.order.compensation.interval-ms:300000}")
     public void compensateStaleOrders() {
-        Instant cutoff = Instant.now().minus(staleOrderMinutes, ChronoUnit.MINUTES);
-        List<Order> staleOrders = orderRepository.findAllByStatusAndCompensatedFalseAndCreatedAtBefore(
-                OrderStatus.RESERVED, cutoff);
-
-        if (!staleOrders.isEmpty()) {
-            log.info("Found {} stale pending orders to compensate", staleOrders.size());
-        }
-
-        for (Order order : staleOrders) {
-            try {
-                orderService.compensateOrder(order);
-            } catch (Exception e) {
-                log.error("Failed to compensate stale order {}: {}", order.getId(), e.getMessage());
+        Instant now = Instant.now();
+        UUID after = FIRST_ID;
+        List<UUID> page;
+        do {
+            page = orderRepository.findExpiredHoldIds(now, after, PageRequest.of(0, PAGE_SIZE));
+            for (UUID orderId : page) {
+                try {
+                    orderService.expireUnpaidOrder(orderId);
+                } catch (Exception e) {
+                    log.error("Could not close expired order {}; will retry: {}", orderId, e.getMessage());
+                }
+                after = orderId;
             }
-        }
-
-        List<Order> failedUncompensated = orderRepository.findAllByStatusAndCompensatedFalseAndCreatedAtBefore(
-                OrderStatus.FAILED, cutoff);
-
-        for (Order order : failedUncompensated) {
-            try {
-                orderService.compensateOrder(order);
-            } catch (Exception e) {
-                log.error("Failed to compensate failed order {}: {}", order.getId(), e.getMessage());
-            }
-        }
+        } while (page.size() == PAGE_SIZE);
     }
 
     @Scheduled(fixedDelayString = "${app.order.compensation.retry-interval-ms:600000}")
     public void retryFailedCompensations() {
-        List<OrderCompensation> failed = compensationRepository.findAllByStatusAndAttemptsLessThan(
-                CompensationStatus.FAILED, MAX_COMPENSATION_ATTEMPTS);
+        List<OrderCompensation> open = compensationRepository.findAllByStatusInAndAttemptsLessThan(
+                List.of(CompensationStatus.PENDING, CompensationStatus.FAILED),
+                OrderServiceImpl.MAX_COMPENSATION_ATTEMPTS);
 
-        if (!failed.isEmpty()) {
-            log.info("Retrying {} failed compensation records", failed.size());
+        if (!open.isEmpty()) {
+            log.info("Retrying {} open compensation records", open.size());
         }
 
-        for (OrderCompensation compensation : failed) {
+        for (OrderCompensation compensation : open) {
             try {
                 orderService.retryCompensation(compensation);
             } catch (Exception e) {

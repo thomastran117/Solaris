@@ -35,6 +35,7 @@ import backend.models.core.MarketplaceVendor;
 import backend.models.core.Order;
 import backend.models.core.OrderCompensation;
 import backend.models.core.OrderItem;
+import backend.models.core.OrderItemAllocation;
 import backend.models.core.SubOrder;
 import backend.models.enums.SubOrderStatus;
 import backend.models.enums.VendorStatus;
@@ -99,6 +100,7 @@ import backend.services.intf.shipping.ShippingRateService;
 import backend.utils.MoneyUtil;
 import backend.repositories.LocationStockRepository;
 import backend.repositories.OrderCompensationRepository;
+import backend.repositories.OrderPaymentView;
 import backend.repositories.OrderRepository;
 import backend.repositories.ProductRepository;
 import backend.repositories.ProductVariantRepository;
@@ -164,6 +166,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.*;
@@ -178,6 +181,8 @@ public class OrderServiceImpl implements OrderService {
     private static final String VARIANT_LOCK_PREFIX = "lock:variant:";
     private static final int LOCK_RETRY_ATTEMPTS = 5;
     private static final long LOCK_RETRY_DELAY_MS = 100;
+    /** Compensation rows are retried until they have used this many attempts. */
+    static final int MAX_COMPENSATION_ATTEMPTS = 5;
 
     @Value("${app.lock.ttl-seconds:60}")
     private long lockTtlSeconds;
@@ -185,6 +190,18 @@ public class OrderServiceImpl implements OrderService {
 
     @Value("${app.order.reservation.ttl-seconds:900}")
     private int reservationTtlSeconds;
+
+    /** How long an unpaid order holds its stock. */
+    @Value("${app.order.stale-minutes:15}")
+    private long holdMinutes;
+
+    /** How long an order may wait for a merchant's risk decision before its stock is released. */
+    @Value("${app.order.review-hold-hours:72}")
+    private long reviewHoldHours;
+
+    /** How long the buyer has to pay once a held order is approved. */
+    @Value("${app.order.review-approved-hold-hours:24}")
+    private long reviewApprovedHoldHours;
 
     private final OrderRepository orderRepository;
     private final OrderCompensationRepository compensationRepository;
@@ -451,15 +468,25 @@ public class OrderServiceImpl implements OrderService {
     }
 
     /**
-     * Invokes {@link #failReservedOrder} through the proxy, swallowing any compensation failure so
-     * the caller can still surface the original (payment) error.
+     * Fails a reserved order whose payment step broke, and voids an intent that was created at
+     * Stripe but never saved on the order. Failures here are logged, not thrown, so the caller can
+     * surface the original error. If the release itself fails the order simply stays RESERVED and
+     * {@link #expireUnpaidOrder} releases it when its hold runs out.
      */
     private void failReservedOrderQuietly(Order reserved, String reason, String orphanPaymentIntentId) {
         try {
-            self().failReservedOrder(reserved, reason, orphanPaymentIntentId);
+            self().failReservedOrder(reserved, reason);
         } catch (Exception compEx) {
             log.error("[ORDER] Failed to compensate order {} after payment failure: {}",
                     reserved.getId(), compEx.getMessage());
+        }
+        if (orphanPaymentIntentId != null) {
+            try {
+                self().cancelOrphanedIntent(reserved.getId(), orphanPaymentIntentId);
+            } catch (Exception cancelEx) {
+                log.error("[ORDER] Failed to cancel orphaned payment intent {} for order {}: {}",
+                        orphanPaymentIntentId, reserved.getId(), cancelEx.getMessage());
+            }
         }
     }
 
@@ -757,6 +784,7 @@ public class OrderServiceImpl implements OrderService {
 
                     for (AllocationService.AllocationResult r : allocResults) {
                         decrementedLocationStocks.add(new Object[]{r.locationStockId(), r.allocatedQty()});
+                        item.addAllocation(r.locationStockId(), r.allocatedQty());
                     }
 
                     if (!allocResults.isEmpty()) {
@@ -1175,6 +1203,7 @@ public class OrderServiceImpl implements OrderService {
             order.setTaxPostalCode(TaxJurisdiction.postal(taxDestination.postalCode()));
             order.setCurrency(currency);
             order.setStatus(OrderStatus.RESERVED);
+            order.setReservationExpiresAt(Instant.now().plus(Duration.ofMinutes(holdMinutes)));
             order.setPriorityOrder(user.getTier() == backend.models.enums.UserTier.PREMIUM);
             order.setPremiumDiscountCents(premiumDiscountCents);
 
@@ -1345,8 +1374,9 @@ public class OrderServiceImpl implements OrderService {
             order.setRiskDecision(persistedAssessment.getDecision());
             order.setRiskScore(persistedAssessment.getScore());
             if (order.getStatus() == OrderStatus.UNDER_REVIEW) {
-                // Block path: order is parked for merchant review. Stock stays reserved;
-                // stale-order scheduler auto-releases if no decision within the TTL.
+                // Block path: order is parked for merchant review. Stock stays reserved until the
+                // merchant decides or the review hold runs out (see expireUnpaidOrder).
+                order.setReservationExpiresAt(Instant.now().plus(Duration.ofHours(reviewHoldHours)));
                 Order savedForReview = orderRepository.save(order);
                 recordHistory(savedForReview, OrderHistoryEventType.STATUS_CHANGED, null, "Order held for review");
                 publishSseEvent(savedForReview, "Order held for review", "status_update");
@@ -1437,87 +1467,67 @@ public class OrderServiceImpl implements OrderService {
 
     /**
      * Compensation path when the payment step fails after {@link #reserveOrder} has committed:
-     * marks the order FAILED, releases the Redis reservation, restores the already-committed stock
-     * (under product/variant locks), and undoes the committed coupon and loyalty usage. If an
-     * orphaned PaymentIntent id is supplied (attach-failure path, where the id was never persisted
-     * on the order), it is cancelled and — on cancel failure — recorded as a retryable
-     * PAYMENT_CANCEL compensation. Mirrors the non-stock cleanup of {@link #compensateOrder} but
-     * sets a FAILED terminal status with a reason.
+     * marks the order FAILED and releases everything it held, all in one transaction.
      */
     @Transactional
-    public void failReservedOrder(Order order, String reason, String orphanPaymentIntentId) {
-        UUID orderId = order.getId();
+    public void failReservedOrder(Order order, String reason) {
         order.setStatus(OrderStatus.FAILED);
-        order.setFailureReason(reason);
-        // Mark compensated here: we restore the stock inline below, so the stale-order
-        // scheduler (which scans FAILED + compensatedFalse) must not run compensateOrder
-        // again and restore the same items a second time.
+        order.setFailureReason(truncate(reason, 500));
         order.setCompensated(true);
         // Release the unique b2b_quote_id so a transient-failure retry can legitimately create a
         // fresh order for the quote, rather than the idempotency lookup handing back this dead order
         // (no-op for non-quote orders, where b2bQuoteId is already null).
         order.setB2bQuoteId(null);
+        // Saved first: a stale @Version (the order was cancelled meanwhile) must stop us before
+        // any stock is restored a second time.
         orderRepository.save(order);
+        releaseHeldOrder(order, "payment setup failure");
+    }
+
+    /**
+     * Gives back everything a checkout took: stock (under the product/variant locks), coupon and
+     * promotion uses, and redeemed points. Runs in the caller's transaction together with the
+     * status change, so it happens exactly once or not at all. Errors propagate on purpose: after a
+     * failed statement PostgreSQL aborts the whole transaction, so a "failed, retry later" row could
+     * never be committed anyway. The order keeps its old status and the scheduler tries again.
+     */
+    private void releaseHeldOrder(Order order, String context) {
+        UUID orderId = order.getId();
         releaseReservation(orderId);
 
-        java.util.TreeSet<UUID> productIdSet = new java.util.TreeSet<>();
-        java.util.TreeSet<UUID> variantIdSet = new java.util.TreeSet<>();
+        java.util.TreeSet<UUID> productIds = new java.util.TreeSet<>();
+        java.util.TreeSet<UUID> variantIds = new java.util.TreeSet<>();
         for (OrderItem item : order.getItems()) {
             if (item.getBundle() != null) continue; // bundle constituent locks skipped — rare path
-            if (item.getProduct() != null) productIdSet.add(item.getProduct().getId());
-            if (item.getVariant() != null) variantIdSet.add(item.getVariant().getId());
+            if (item.getProduct() != null) productIds.add(item.getProduct().getId());
+            if (item.getVariant() != null) variantIds.add(item.getVariant().getId());
         }
-        String failLockToken = UUID.randomUUID().toString();
-        List<String> failLocks = new ArrayList<>();
+        String lockToken = UUID.randomUUID().toString();
+        List<String> locks = new ArrayList<>();
         try {
-            acquireLocks(new ArrayList<>(productIdSet), failLockToken, failLocks);
-            acquireVariantLocks(new ArrayList<>(variantIdSet), failLockToken, failLocks);
+            acquireLocks(new ArrayList<>(productIds), lockToken, locks);
+            acquireVariantLocks(new ArrayList<>(variantIds), lockToken, locks);
         } catch (ConflictException e) {
-            // Atomic restoreStock SQL is safe without the lock; it only sharpens concurrent reads.
-            log.warn("failReservedOrder: could not acquire all locks for order {} — proceeding", orderId);
+            // The atomic restoreStock SQL is safe without the lock; it only sharpens concurrent reads.
+            log.warn("releaseHeldOrder: could not acquire all locks for order {} — proceeding", orderId);
         }
         try {
             for (OrderItem item : order.getItems()) {
-                try {
-                    restoreItemStock(item);
-                    recordCancelAdjustment(item, orderId);
-                    recordCompensation(order, CompensationType.STOCK_RESTORE,
-                            buildRestoreDetail(item) + " restored after payment-intent failure", CompensationStatus.COMPLETED);
-                } catch (Exception e) {
-                    log.error("failReservedOrder: failed to restore stock for item on order {}: {}", orderId, e.getMessage());
-                    recordCompensation(order, CompensationType.STOCK_RESTORE,
-                            buildRestoreDetail(item) + " failed to restore", CompensationStatus.FAILED, e.getMessage());
-                }
+                restoreItemStock(item);
+                recordCancelAdjustment(item, orderId);
+                recordCompensation(order, CompensationType.STOCK_RESTORE,
+                        buildRestoreDetail(item) + " restored after " + context, CompensationStatus.COMPLETED);
             }
         } finally {
-            releaseLocks(failLocks, failLockToken);
+            releaseLocks(locks, lockToken);
         }
-
-        // Undo non-stock side effects committed by reserveOrder so a failed checkout does not
-        // consume the customer's coupon/promotion allowances or loyalty points (mirrors compensateOrder).
         releaseCouponUsage(order);
         releasePromotionUsage(order);
-        try {
-            loyaltyService.restoreRedeemedPoints(orderId);
-        } catch (Exception e) {
-            log.error("failReservedOrder: failed to restore loyalty points for order {}: {}", orderId, e.getMessage());
-        }
+        loyaltyService.restoreRedeemedPoints(orderId);
+    }
 
-        // Cancel an orphaned PaymentIntent that was created at Stripe but never persisted on the
-        // order (attach-failure path). Record a retryable PAYMENT_CANCEL row if the cancel fails —
-        // the order is marked compensated, so the scheduler would not otherwise revisit it.
-        if (orphanPaymentIntentId != null) {
-            try {
-                paymentService.cancelPaymentIntent(orphanPaymentIntentId);
-                recordCompensation(order, CompensationType.PAYMENT_CANCEL,
-                        "Cancelled payment intent: " + orphanPaymentIntentId, CompensationStatus.COMPLETED);
-            } catch (Exception e) {
-                log.error("failReservedOrder: failed to cancel orphaned payment intent {} for order {}: {}",
-                        orphanPaymentIntentId, orderId, e.getMessage());
-                recordCompensation(order, CompensationType.PAYMENT_CANCEL,
-                        "Cancel payment intent: " + orphanPaymentIntentId, CompensationStatus.FAILED, e.getMessage());
-            }
-        }
+    private static String truncate(String value, int max) {
+        return value != null && value.length() > max ? value.substring(0, max) : value;
     }
 
     @Override
@@ -1613,58 +1623,78 @@ public class OrderServiceImpl implements OrderService {
     }
 
     /**
-     * Customer-initiated cancellation. The {@code findByIdAndUserId} lookup below
-     * already enforces ownership (a user cannot cancel another user's order) and
-     * {@link #cancelOrderInternal} enforces the status guard (RESERVED/PAID/PACKED
-     * only — anything past PACKED is fulfilment-territory and must be handled by
-     * the merchant via the returns flow, not unilaterally cancelled by the customer).
-     *
-     * <p>Internal callers (risk-reject, payment-failure escalation, scheduled stale
-     * cleanup) bypass this entry point and use {@link #cancelOrderInternal} directly
-     * with the appropriate {@link backend.models.enums.CancellationReason}.
+     * Customer-initiated cancellation, allowed until the order ships. The payment is settled with
+     * Stripe first, outside any transaction: an unpaid intent is voided so it can no longer be
+     * charged, and one that was collected before its webhook arrived is refunded.
      */
     @Override
-    @Transactional
-    @RetryOnConcurrency
     public OrderResponse cancelOrder(UUID orderId, UUID userId) {
-        return cancelOrderInternal(orderId, userId, backend.models.enums.CancellationReason.CUSTOMER_REQUEST);
+        OrderPaymentView view = orderRepository.findPaymentViewByIdAndUserId(orderId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        boolean collected = releasePaymentForCancellation(view);
+        Cancellation<OrderResponse> result = self().cancelSettledOrder(view, collected,
+                backend.models.enums.CancellationReason.CUSTOMER_REQUEST, userId, this::toResponse);
+        runQueuedRefund(result.refund());
+        return result.response();
     }
 
     @Override
-    @Transactional
-    @RetryOnConcurrency
     public CompanyOrderResponse cancelOrderByCompany(UUID companyId, UUID orderId, UUID ownerId) {
+        OrderPaymentView view = self().authorizeCompanyCancel(companyId, orderId, ownerId);
+        boolean collected = releasePaymentForCancellation(view);
+        Cancellation<CompanyOrderResponse> result = self().cancelSettledOrder(view, collected,
+                backend.models.enums.CancellationReason.MERCHANT_CANCELLED, ownerId,
+                order -> toCompanyOrderResponse(order, companyId));
+        runQueuedRefund(result.refund());
+        return result.response();
+    }
+
+    /** Must pass before Stripe is touched: a merchant may only cancel an order it owns in full. */
+    @Transactional(readOnly = true)
+    public OrderPaymentView authorizeCompanyCancel(UUID companyId, UUID orderId, UUID ownerId) {
         companyAccessService.require(companyId, ownerId, CompanyCapability.FULFILL_ORDERS);
         Order order = orderRepository.findByIdAndProductCompanyId(orderId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
-        // A merchant may only cancel an order it owns in full. Cancellation refunds the
-        // entire payment and restocks every line, so allowing it on a mixed-vendor
-        // marketplace order would let one company void another vendor's items. Mirrors
+        // Cancellation refunds the entire payment and restocks every line, so allowing it on a
+        // mixed-vendor marketplace order would let one company void another vendor's items. Mirrors
         // the exclusivity guard already applied to returns and risk-review.
         requireExclusiveCompanyOrder(order, orderId, companyId);
-        doCancelOrder(order, backend.models.enums.CancellationReason.MERCHANT_CANCELLED, ownerId);
-        return toCompanyOrderResponse(orderRepository.save(order), companyId);
+        return new OrderPaymentView(order.getId(), order.getStatus(), order.getPaymentIntentId());
+    }
+
+    /** Result of a cancellation: the mapped response and, if money is owed back, its refund row. */
+    public record Cancellation<T>(T response, OrderCompensation refund) {}
+
+    /** @return true when Stripe had already collected the money and it must be refunded. */
+    private boolean releasePaymentForCancellation(OrderPaymentView view) {
+        if (view.status() != OrderStatus.RESERVED) return false;
+        IntentOutcome outcome = releasePaymentIntent(view.paymentIntentId());
+        if (outcome.state() == IntentState.PROCESSING) {
+            throw new ConflictException("Your payment is still being processed. Please try again in a few minutes.");
+        }
+        return outcome.state() == IntentState.COLLECTED;
+    }
+
+    @Transactional
+    @RetryOnConcurrency
+    public <T> Cancellation<T> cancelSettledOrder(OrderPaymentView view, boolean collected,
+                                                  backend.models.enums.CancellationReason reason, UUID actorId,
+                                                  java.util.function.Function<Order, T> mapper) {
+        Order order = lockOrder(view.id());
+        requireSameIntent(order, view.paymentIntentId());
+        OrderCompensation refund = doCancelOrder(order, reason, actorId, collected);
+        return new Cancellation<>(mapper.apply(orderRepository.save(order)), refund);
     }
 
     /**
-     * Same flow as the public {@link #cancelOrder} but lets internal callers
-     * (risk reject, payment failure escalation, etc.) tag the cancellation
-     * with the correct {@link backend.models.enums.CancellationReason}.
+     * Applies all cancellation side-effects to {@code order} in place. Makes no Stripe call: when
+     * money is owed back it commits a PENDING refund row for the caller to run after commit (the
+     * scheduler retries it if that fails). Does not save the order.
+     *
+     * @param collected the order is RESERVED here but Stripe has already collected the payment
      */
-    OrderResponse cancelOrderInternal(UUID orderId, UUID userId, backend.models.enums.CancellationReason reason) {
-        Order order = orderRepository.findByIdAndUserId(orderId, userId)
-                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
-        doCancelOrder(order, reason, userId);
-        return toResponse(orderRepository.save(order));
-    }
-
-    /**
-     * Applies all cancellation side-effects to {@code order} in place: status guard,
-     * payment void/refund, stock restoration, coupon release, and Kafka event registration.
-     * Does NOT call {@link backend.repositories.orders.OrderRepository#save} — callers are
-     * responsible for persisting and mapping to their response type.
-     */
-    private void doCancelOrder(Order order, backend.models.enums.CancellationReason reason, UUID actorId) {
+    private OrderCompensation doCancelOrder(Order order, backend.models.enums.CancellationReason reason,
+                                            UUID actorId, boolean collected) {
         // Explicit positive list — we never want to silently start accepting cancellation
         // for a newly added intermediate status (PARTIALLY_FULFILLED, UNDER_REVIEW, etc).
         // Anything not in this set must throw, even if it gets added later.
@@ -1678,50 +1708,25 @@ public class OrderServiceImpl implements OrderService {
         order.setStatus(OrderStatus.CANCELLED);
         order.setCancelledAt(Instant.now());
         order.setCancellationReason(reason);
+        order.setCompensated(true);
 
-        if (order.getPaymentIntentId() != null) {
-            try {
-                if (preStatus == OrderStatus.RESERVED) {
-                    // Intent not yet captured — void it
-                    paymentService.cancelPaymentIntent(order.getPaymentIntentId());
-                    recordCompensation(order, CompensationType.PAYMENT_CANCEL,
-                            "Cancelled payment intent: " + order.getPaymentIntentId(), CompensationStatus.COMPLETED);
-                } else {
-                    // Payment already captured (PAID or PACKED) — issue a full refund
-                    long amountInCents = order.getTotalAmount().multiply(java.math.BigDecimal.valueOf(100)).longValue();
-                    paymentService.refundPayment(order.getPaymentIntentId(), amountInCents);
-                    recordCompensation(order, CompensationType.PAYMENT_REFUND,
-                            "Refunded captured payment for order cancellation: " + order.getPaymentIntentId(), CompensationStatus.COMPLETED);
-                }
-            } catch (Exception e) {
-                CompensationType compType = (preStatus == OrderStatus.RESERVED)
-                        ? CompensationType.PAYMENT_CANCEL : CompensationType.PAYMENT_REFUND;
-                log.error("Failed to {} payment intent {} for order {}: {}",
-                        preStatus == OrderStatus.RESERVED ? "cancel" : "refund",
-                        order.getPaymentIntentId(), order.getId(), e.getMessage());
-                recordCompensation(order, compType,
-                        "Failed to process payment for cancellation: " + order.getPaymentIntentId(),
-                        CompensationStatus.FAILED, e.getMessage());
+        OrderCompensation refund = null;
+        String intentId = order.getPaymentIntentId();
+        if (intentId != null) {
+            if (preStatus == OrderStatus.PAID || preStatus == OrderStatus.PACKED) {
+                refund = queueRefund(order, MoneyUtil.toCents(order.getTotalAmount()));
+            } else if (collected) {
+                refund = queueRefund(order, null);
+            } else {
+                recordCompensation(order, CompensationType.PAYMENT_CANCEL,
+                        "Cancelled payment intent: " + intentId, CompensationStatus.COMPLETED);
             }
         }
 
+        releaseHeldOrder(order, "order cancellation");
         for (OrderItem item : order.getItems()) {
-            try {
-                restoreItemStock(item);
-                recordCancelAdjustment(item, order.getId());
-                recordCompensation(order, CompensationType.STOCK_RESTORE,
-                        buildRestoreDetail(item) + " restored for order cancellation", CompensationStatus.COMPLETED);
-            } catch (Exception e) {
-                log.error("Failed to restore stock for item on order {}: {}", order.getId(), e.getMessage());
-                recordCompensation(order, CompensationType.STOCK_RESTORE,
-                        buildRestoreDetail(item) + " failed to restore", CompensationStatus.FAILED, e.getMessage());
-            }
             item.setFulfillmentStatus(FulfillmentStatus.CANCELLED);
         }
-
-        releaseCouponUsage(order);
-        releasePromotionUsage(order);
-        order.setCompensated(true);
 
         // Publish after the enclosing @Transactional commits — publisher registers an afterCommit hook
         fulfillmentEventPublisher.publish(new OrderFulfillmentEvent.Cancelled(
@@ -1730,228 +1735,275 @@ public class OrderServiceImpl implements OrderService {
 
         recordHistory(order, OrderHistoryEventType.STATUS_CHANGED, actorId, reason.name());
         publishSseEvent(order, reason.name(), "status_update");
+        return refund;
     }
 
+    // -------------------------------------------------------------------------
+    // Payment settlement — keeps the Stripe charge, order status and stock in step
+    // -------------------------------------------------------------------------
+
+    private enum IntentState {
+        /** Voided (or never created): it can no longer be charged, so stock may be released. */
+        RELEASED,
+        /** The customer has been charged. */
+        COLLECTED,
+        /** Stripe has not decided yet; the order must keep its stock. */
+        PROCESSING
+    }
+
+    private record IntentOutcome(IntentState state, PaymentIntentResult intent) {}
+
+    /**
+     * Voids an unpaid intent, or reports why it cannot be voided. Never call inside a transaction.
+     * Throws when Stripe cannot be reached: releasing stock while the intent might still be payable
+     * is exactly what must not happen.
+     */
+    private IntentOutcome releasePaymentIntent(String paymentIntentId) {
+        if (paymentIntentId == null || paymentIntentId.isBlank()) {
+            return new IntentOutcome(IntentState.RELEASED, null);
+        }
+        try {
+            return new IntentOutcome(IntentState.RELEASED, paymentService.cancelPaymentIntent(paymentIntentId));
+        } catch (RuntimeException e) {
+            PaymentIntentResult intent = paymentService.retrievePaymentIntent(paymentIntentId);
+            return switch (intent.status()) {
+                case "canceled" -> new IntentOutcome(IntentState.RELEASED, intent);
+                case "succeeded" -> new IntentOutcome(IntentState.COLLECTED, intent);
+                case "processing" -> new IntentOutcome(IntentState.PROCESSING, intent);
+                default -> throw e;
+            };
+        }
+    }
+
+    private Order lockOrder(UUID orderId) {
+        return orderRepository.findFreshForUpdate(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+    }
+
+    /** An intent attached since we asked Stripe has not been settled, so the caller must start over. */
+    private static void requireSameIntent(Order order, String settledIntentId) {
+        if (!Objects.equals(order.getPaymentIntentId(), settledIntentId)) {
+            throw new ConflictException("The order's payment changed. Please try again.");
+        }
+    }
+
+    /** Commits the debt with the status change; {@link #runQueuedRefund} pays it after commit. */
+    private OrderCompensation queueRefund(Order order, Long amountCents) {
+        String intentId = order.getPaymentIntentId();
+        return recordCompensation(order, CompensationType.PAYMENT_REFUND,
+                amountCents != null
+                        ? "REFUND_PARTIAL:" + intentId + ":CENTS:" + amountCents
+                        : "Full refund of payment intent: " + intentId,
+                CompensationStatus.PENDING);
+    }
+
+    private void runQueuedRefund(OrderCompensation refund) {
+        if (refund == null) return;
+        try {
+            self().retryCompensation(refund);
+        } catch (Exception e) {
+            log.warn("[REFUND] Refund row {} not completed yet; the scheduler will retry: {}",
+                    refund.getId(), e.getMessage());
+        }
+    }
+
+    /**
+     * Records a collected payment. The amount and currency come from Stripe, not from the event, and
+     * must match the order. Safe to repeat: the order row is locked and only RESERVED moves to PAID.
+     */
     @Override
+    public void handlePaymentSuccess(String paymentIntentId) {
+        UUID orderId = orderRepository.findIdByPaymentIntentId(paymentIntentId).orElse(null);
+        if (orderId == null) return; // e.g. a subscription invoice's intent
+        PaymentIntentResult intent = paymentService.retrievePaymentIntent(paymentIntentId);
+        if (!"succeeded".equals(intent.status())) {
+            log.warn("payment_intent.succeeded for order {} but Stripe reports {} for {} — ignoring",
+                    orderId, intent.status(), paymentIntentId);
+            return;
+        }
+        runQueuedRefund(self().recordCollectedPayment(orderId, intent));
+    }
+
+    /**
+     * Applies a payment Stripe has collected.
+     *
+     * @return a refund row to run after commit when the payment cannot be honoured, else null
+     */
     @Transactional
     @RetryOnConcurrency
-    public void handlePaymentSuccess(String paymentIntentId) {
-        orderRepository.findByPaymentIntentId(paymentIntentId).ifPresent(initialOrder -> {
-            // Atomic transition: only the first concurrent webhook delivery succeeds.
-            // Returns 0 if the order is already PAID (or UNDER_REVIEW/FAILED), preventing
-            // double-commission recording when the same event is delivered twice.
-            int transitioned = orderRepository.transitionStatus(initialOrder.getId(), OrderStatus.RESERVED, OrderStatus.PAID);
-            if (transitioned == 0) {
-                // R2-H2: this is no longer a routine DEBUG. The atomic transition can fail
-                // for two distinct reasons, and operators need to be able to tell them
-                // apart from logs alone:
-                //   1) idempotent re-delivery (status already PAID) — benign
-                //   2) the order has been flipped to UNDER_REVIEW / FAILED / CANCELLED
-                //      since the payment intent was created — the customer has paid for
-                //      an order we won't fulfil. Manual refund required.
-                Order current = orderRepository.findById(initialOrder.getId()).orElse(initialOrder);
-                if (current.getStatus() == OrderStatus.PAID) {
-                    log.debug("payment_intent.succeeded already processed for order {}", current.getId());
-                } else {
-                    log.warn("[ORPHAN-PAYMENT] payment_intent.succeeded for order {} but status is {} (not RESERVED). "
-                            + "Stripe holds funds for paymentIntentId={}; merchant must reconcile (refund + re-issue if needed).",
-                            current.getId(), current.getStatus(), current.getPaymentIntentId());
+    public OrderCompensation recordCollectedPayment(UUID orderId, PaymentIntentResult intent) {
+        Order order = lockOrder(orderId);
+        requireSameIntent(order, intent.id());
+        switch (order.getStatus()) {
+            case RESERVED -> {
+                long expectedCents = MoneyUtil.toCents(order.getTotalAmount());
+                if (intent.amountInCents() != expectedCents
+                        || !order.getCurrency().equalsIgnoreCase(intent.currency())) {
+                    log.error("[PAYMENT-MISMATCH] Order {} expects {} {} but paymentIntentId={} collected {} {} — refunding",
+                            orderId, expectedCents, order.getCurrency(), intent.id(),
+                            intent.amountInCents(), intent.currency());
+                    failUnpaidOrder(order, backend.models.enums.CancellationReason.PAYMENT_FAILED,
+                            "Payment amount did not match the order total", "payment mismatch");
+                    return queueRefund(order, null);
                 }
-                return;
+                markPaid(order);
+                return null;
             }
-            // The atomic SQL bypassed JPA, so {@code initialOrder} is now stale (its
-            // status is RESERVED in memory but PAID on disk, version unchanged). Reload
-            // before further mutation so subsequent save() merges from current state
-            // rather than the snapshot we loaded above.
-            Order order = orderRepository.findById(initialOrder.getId()).orElse(initialOrder);
-            order.setPaidAt(Instant.now());
-            orderRepository.save(order);
-            publishOrderWebhookEvent(order, WebhookEventType.ORDER_PAID);
-            recordHistory(order, OrderHistoryEventType.STATUS_CHANGED, null, "Payment confirmed");
-            publishSseEvent(order, "Payment confirmed", "status_update");
-            eventPublisher.publishEvent(new GiftCardIssueRequestedEvent(order.getId()));
-            releaseReservation(order.getId());
-            if (order.isMarketplaceOrder()) {
-                recordSubOrderCommission(order);
-            }
-            try {
-                UUID companyId = resolveOrderCompanyId(order.getItems());
-                loyaltyService.recordOrderEarn(order, companyId);
-                if (workflowEnrollmentService != null && companyId != null) {
-                    long paidCount = orderRepository.countByUserIdAndProductCompanyIdAndStatus(
-                            order.getUser().getId(), companyId, OrderStatus.PAID);
-                    if (paidCount == 1) {
-                        final UUID wfCompanyId = companyId;
-                        final UUID wfUserId = order.getUser().getId();
-                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                            @Override
-                            public void afterCommit() {
-                                try {
-                                    workflowEnrollmentService.enrol(
-                                            backend.models.enums.WorkflowTrigger.FIRST_ORDER_PLACED,
-                                            wfCompanyId, wfUserId);
-                                } catch (Exception e) {
-                                    log.error("[WORKFLOW] FIRST_ORDER_PLACED enrol failed order={}", order.getId(), e);
-                                }
-                            }
-                        });
-                    }
+            case FAILED, CANCELLED, UNDER_REVIEW -> {
+                // The customer paid for an order we will not fulfil. One refund per order: a
+                // cancellation may already have queued it, or this may be a redelivery.
+                if (compensationRepository.existsByOrderIdAndType(orderId, CompensationType.PAYMENT_REFUND)) {
+                    return null;
                 }
-            } catch (Exception e) {
-                log.error("[LOYALTY] Failed to record earn for order {}: {}", order.getId(), e.getMessage());
+                log.warn("[ORPHAN-PAYMENT] Order {} is {} but paymentIntentId={} was collected — refunding",
+                        orderId, order.getStatus(), intent.id());
+                return queueRefund(order, null);
             }
-        });
+            default -> {
+                log.debug("Payment already recorded for order {} (status {})", orderId, order.getStatus());
+                return null;
+            }
+        }
     }
 
+    private void markPaid(Order order) {
+        order.setStatus(OrderStatus.PAID);
+        order.setPaidAt(Instant.now());
+        orderRepository.save(order);
+        publishOrderWebhookEvent(order, WebhookEventType.ORDER_PAID);
+        recordHistory(order, OrderHistoryEventType.STATUS_CHANGED, null, "Payment confirmed");
+        publishSseEvent(order, "Payment confirmed", "status_update");
+        eventPublisher.publishEvent(new GiftCardIssueRequestedEvent(order.getId()));
+        releaseReservation(order.getId());
+        if (order.isMarketplaceOrder()) {
+            recordSubOrderCommission(order);
+        }
+        try {
+            UUID companyId = resolveOrderCompanyId(order.getItems());
+            loyaltyService.recordOrderEarn(order, companyId);
+            if (workflowEnrollmentService != null && companyId != null) {
+                long paidCount = orderRepository.countByUserIdAndProductCompanyIdAndStatus(
+                        order.getUser().getId(), companyId, OrderStatus.PAID);
+                if (paidCount == 1) {
+                    final UUID wfCompanyId = companyId;
+                    final UUID wfUserId = order.getUser().getId();
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            try {
+                                workflowEnrollmentService.enrol(
+                                        backend.models.enums.WorkflowTrigger.FIRST_ORDER_PLACED,
+                                        wfCompanyId, wfUserId);
+                            } catch (Exception e) {
+                                log.error("[WORKFLOW] FIRST_ORDER_PLACED enrol failed order={}", order.getId(), e);
+                            }
+                        }
+                    });
+                }
+            }
+        } catch (Exception e) {
+            log.error("[LOYALTY] Failed to record earn for order {}: {}", order.getId(), e.getMessage());
+        }
+    }
+
+    /**
+     * A declined attempt. The same intent can still be paid with another card, so the order keeps
+     * its stock until the hold expires; releasing it here would let the buyer pay for a dead order.
+     */
     @Override
     @Transactional
     @RetryOnConcurrency
     public void handlePaymentFailure(String paymentIntentId) {
-        orderRepository.findByPaymentIntentId(paymentIntentId).ifPresent(order -> {
-            if (order.getStatus() == OrderStatus.PAID) {
-                log.warn("payment_intent.payment_failed ignored — order {} is already PAID", order.getId());
-                return;
-            }
-            if (orderRepository.markCompensated(order.getId()) == 0) return;
-            order.setCompensated(true); // keep entity in sync with DB
-            releaseReservation(order.getId());
-
-            order.setStatus(OrderStatus.FAILED);
-            order.setFailureReason("Payment failed via webhook");
-            order.setCancelledAt(Instant.now());
-            order.setCancellationReason(backend.models.enums.CancellationReason.PAYMENT_FAILED);
-
-            // Feed the failed-payment velocity signal. The webhook itself has no IP;
-            // recover it from the risk assessment recorded at checkout time.
-            recordFailedPaymentAttempt(order, paymentIntentId, "Payment failed via webhook");
-
-            for (OrderItem item : order.getItems()) {
-                try {
-                    restoreItemStock(item);
-                    recordCancelAdjustment(item, order.getId());
-                    recordCompensation(order, CompensationType.STOCK_RESTORE,
-                            buildRestoreDetail(item) + " restored for payment failure", CompensationStatus.COMPLETED);
-                } catch (Exception e) {
-                    log.error("Failed to restore stock for item on failed order {}: {}", order.getId(), e.getMessage());
-                    recordCompensation(order, CompensationType.STOCK_RESTORE,
-                            buildRestoreDetail(item) + " failed to restore", CompensationStatus.FAILED, e.getMessage());
-                }
-            }
-
-            releaseCouponUsage(order);
-            releasePromotionUsage(order);
-            orderRepository.save(order);
-            recordHistory(order, OrderHistoryEventType.STATUS_CHANGED, null, "Payment failed");
-            publishSseEvent(order, "Payment failed", "status_update");
-        });
+        UUID orderId = orderRepository.findIdByPaymentIntentId(paymentIntentId).orElse(null);
+        if (orderId == null) return;
+        Order order = lockOrder(orderId);
+        if (order.getStatus() != OrderStatus.RESERVED) {
+            log.info("payment_intent.payment_failed ignored — order {} is {}", orderId, order.getStatus());
+            return;
+        }
+        // Feeds the failed-payment velocity signal.
+        recordFailedPaymentAttempt(order, paymentIntentId, "Payment failed via webhook");
+        recordHistory(order, OrderHistoryEventType.NOTE, null, "Payment attempt failed");
     }
 
     /**
-     * Compensates a single failed/stale order. Called by the scheduler for orders
-     * that were not successfully compensated inline. Each step is individually
-     * wrapped so a failure in one does not prevent the others from executing.
+     * Closes an order whose hold has run out. Stripe decides: voided means the stock is released,
+     * already collected means the order is honoured as paid, still processing means try again on
+     * the next run. Called by {@link OrderCompensationScheduler}, outside any transaction.
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void compensateOrder(Order order) {
-        if (orderRepository.markCompensated(order.getId()) == 0) return;
-        order.setCompensated(true); // keep entity in sync with DB
-        releaseReservation(order.getId());
-
-        log.info("Compensating order {} (status={})", order.getId(), order.getStatus());
-
-        // Acquire product/variant locks (sorted to prevent deadlock) before restoring stock,
-        // so concurrent createOrder calls see a consistent stock value after restoration.
-        java.util.TreeSet<UUID> productIdSet = new java.util.TreeSet<>();
-        java.util.TreeSet<UUID> variantIdSet = new java.util.TreeSet<>();
-        for (OrderItem item : order.getItems()) {
-            if (item.getBundle() != null) continue; // bundle constituent locks skipped — rare path
-            if (item.getProduct() != null) productIdSet.add(item.getProduct().getId());
-            if (item.getVariant() != null) variantIdSet.add(item.getVariant().getId());
-        }
-
-        String compensateLockToken = UUID.randomUUID().toString();
-        List<String> compensateLocks = new ArrayList<>();
-        try {
-            acquireLocks(new ArrayList<>(productIdSet), compensateLockToken, compensateLocks);
-            acquireVariantLocks(new ArrayList<>(variantIdSet), compensateLockToken, compensateLocks);
-        } catch (ConflictException e) {
-            // Best-effort: if we can't acquire locks quickly, proceed anyway.
-            // The atomic restoreStock SQL is still safe; the lock only improves
-            // consistency of concurrent entity reads in createOrder.
-            log.warn("compensateOrder: could not acquire all locks for order {} — proceeding without full lock coverage", order.getId());
-        }
-
-        int itemsRestored = 0;
-        int itemsFailed = 0;
-        try {
-            for (OrderItem item : order.getItems()) {
-                try {
-                    restoreItemStock(item);
-                    recordCancelAdjustment(item, order.getId());
-                    recordCompensation(order, CompensationType.STOCK_RESTORE,
-                            buildRestoreDetail(item) + " restored by scheduler", CompensationStatus.COMPLETED);
-                    itemsRestored++;
-                } catch (Exception e) {
-                    itemsFailed++;
-                    log.error("Scheduled compensation: failed to restore stock for item on order {}: {}", order.getId(), e.getMessage());
-                    recordCompensation(order, CompensationType.STOCK_RESTORE,
-                            buildRestoreDetail(item) + " failed in scheduler", CompensationStatus.FAILED, e.getMessage());
+    public void expireUnpaidOrder(UUID orderId) {
+        OrderPaymentView view = orderRepository.findPaymentViewById(orderId).orElse(null);
+        if (view == null) return;
+        IntentOutcome outcome = releasePaymentIntent(view.paymentIntentId());
+        switch (outcome.state()) {
+            case PROCESSING -> log.info("Order {} hold expired but its payment is still processing", orderId);
+            case COLLECTED -> {
+                runQueuedRefund(self().recordCollectedPayment(orderId, outcome.intent()));
+                if (view.status() != OrderStatus.RESERVED) {
+                    self().releaseExpiredOrder(orderId, view.paymentIntentId());
                 }
             }
-        } finally {
-            releaseLocks(compensateLocks, compensateLockToken);
+            case RELEASED -> self().releaseExpiredOrder(orderId, view.paymentIntentId());
         }
-        if (itemsFailed > 0) {
-            // FAILED compensation rows are retried by retryCompensation(). Log a prominent
-            // warning so operators can see partial failures via monitoring/alerting.
-            log.warn("compensateOrder: partial failure for order {} — {}/{} items restored; {} FAILED rows queued for retry",
-                    order.getId(), itemsRestored, itemsRestored + itemsFailed, itemsFailed);
-        }
+    }
 
-        if (order.getPaymentIntentId() != null && order.getStatus() != OrderStatus.CANCELLED) {
-            try {
-                paymentService.cancelPaymentIntent(order.getPaymentIntentId());
-                recordCompensation(order, CompensationType.PAYMENT_CANCEL,
-                        "Cancelled payment intent: " + order.getPaymentIntentId(), CompensationStatus.COMPLETED);
-            } catch (Exception e) {
-                log.error("Scheduled compensation: failed to cancel payment {} for order {}: {}",
-                        order.getPaymentIntentId(), order.getId(), e.getMessage());
-                recordCompensation(order, CompensationType.PAYMENT_CANCEL,
-                        "Cancel payment intent: " + order.getPaymentIntentId(), CompensationStatus.FAILED, e.getMessage());
+    @Transactional
+    @RetryOnConcurrency
+    public void releaseExpiredOrder(UUID orderId, String settledIntentId) {
+        Order order = lockOrder(orderId);
+        if (order.isCompensated()) return;
+        requireSameIntent(order, settledIntentId);
+        switch (order.getStatus()) {
+            case RESERVED -> {
+                failUnpaidOrder(order, backend.models.enums.CancellationReason.STALE_TIMEOUT,
+                        "Payment was not completed in time", "expired hold");
+                publishReservationExpired(order);
             }
+            case UNDER_REVIEW -> {
+                failUnpaidOrder(order, backend.models.enums.CancellationReason.STALE_TIMEOUT,
+                        "Review was not completed in time", "expired review");
+                riskReviewRepository.findByOrderId(orderId).ifPresent(review -> {
+                    review.setStatus(RiskReviewStatus.REJECTED);
+                    review.setDecidedAt(Instant.now());
+                    review.setMerchantNote("Expired without a decision");
+                    riskReviewRepository.save(review);
+                });
+            }
+            case FAILED -> { // legacy rows that failed before their stock was released
+                order.setCompensated(true);
+                releaseHeldOrder(order, "failed order");
+                orderRepository.save(order);
+            }
+            default -> { /* paid or closed since the scan */ }
         }
+    }
 
-        if (order.getStatus() == OrderStatus.RESERVED) {
-            order.setStatus(OrderStatus.FAILED);
-            order.setFailureReason("Compensated by scheduler — stale reserved order");
-            order.setCancelledAt(Instant.now());
-            order.setCancellationReason(backend.models.enums.CancellationReason.STALE_TIMEOUT);
-        }
-        releaseCouponUsage(order);
-        releasePromotionUsage(order);
+    private void failUnpaidOrder(Order order, backend.models.enums.CancellationReason reason,
+                                 String failureReason, String context) {
+        order.setStatus(OrderStatus.FAILED);
+        order.setFailureReason(failureReason);
+        order.setCancelledAt(Instant.now());
+        order.setCancellationReason(reason);
+        order.setCompensated(true);
+        releaseHeldOrder(order, context);
         orderRepository.save(order);
+        recordHistory(order, OrderHistoryEventType.STATUS_CHANGED, null, failureReason);
+        publishSseEvent(order, failureReason, "status_update");
+    }
 
-        if (order.getCancellationReason() == backend.models.enums.CancellationReason.STALE_TIMEOUT
-                && eventPublisher != null) {
-            User user = order.getUser();
-            if (user != null) {
-                List<OrderReservationExpiredEvent.AbandonedItemData> itemData = order.getItems().stream()
-                        .map(i -> new OrderReservationExpiredEvent.AbandonedItemData(
-                                i.getProduct() != null ? i.getProduct().getId() : null,
-                                i.getProductName(),
-                                i.getProduct() != null ? i.getProduct().getThumbnailUrl() : null,
-                                i.getUnitPrice()))
-                        .toList();
-                eventPublisher.publishEvent(new OrderReservationExpiredEvent(
-                        order.getId(), user.getId(), user.getEmail(), user.getFirstName(), itemData));
-            }
-        }
-
-        try {
-            loyaltyService.restoreRedeemedPoints(order.getId());
-        } catch (Exception e) {
-            log.error("Failed to restore loyalty points for compensated order {}: {}", order.getId(), e.getMessage());
-        }
+    /** Feeds the abandoned-checkout reminder. */
+    private void publishReservationExpired(Order order) {
+        User user = order.getUser();
+        if (eventPublisher == null || user == null) return;
+        List<OrderReservationExpiredEvent.AbandonedItemData> itemData = order.getItems().stream()
+                .map(i -> new OrderReservationExpiredEvent.AbandonedItemData(
+                        i.getProduct() != null ? i.getProduct().getId() : null,
+                        i.getProductName(),
+                        i.getProduct() != null ? i.getProduct().getThumbnailUrl() : null,
+                        i.getUnitPrice()))
+                .toList();
+        eventPublisher.publishEvent(new OrderReservationExpiredEvent(
+                order.getId(), user.getId(), user.getEmail(), user.getFirstName(), itemData));
     }
 
     /**
@@ -2024,7 +2076,12 @@ public class OrderServiceImpl implements OrderService {
             // Reset from CLAIMED back to FAILED so the row is re-scanned on the next pass
             // (until MAX attempts) instead of being stranded in the transient CLAIMED state.
             compensation.setStatus(CompensationStatus.FAILED);
-            compensation.setErrorMessage(e.getMessage());
+            compensation.setErrorMessage(truncate(e.getMessage(), 500));
+            if (compensation.getType() == CompensationType.PAYMENT_REFUND
+                    && compensation.getAttempts() >= MAX_COMPENSATION_ATTEMPTS) {
+                log.error("[REFUND-STUCK] Refund row {} gave up after {} attempts — refund manually: {}",
+                        compensation.getId(), compensation.getAttempts(), compensation.getDetail());
+            }
         }
 
         compensationRepository.save(compensation);
@@ -2295,6 +2352,18 @@ public class OrderServiceImpl implements OrderService {
         } else {
             productRepository.restoreStock(item.getProduct().getId(), item.getQuantity());
         }
+        if (!item.getAllocations().isEmpty()) {
+            // Put each unit back where it was drawn from; fulfillmentLocation is only the first of
+            // them, or the pickup store.
+            for (OrderItemAllocation a : item.getAllocations()) {
+                if (locationStockRepository.restoreStock(a.getLocationStockId(), a.getQuantity()) == 0) {
+                    log.warn("Location stock row {} missing during restore — leaked {} units (item {})",
+                            a.getLocationStockId(), a.getQuantity(), item.getId());
+                }
+            }
+            return;
+        }
+        // Orders placed before allocations were recorded.
         if (item.getFulfillmentLocation() != null) {
             UUID variantRef = item.getVariant() != null ? item.getVariant().getId() : null;
             locationStockRepository.findByLocationIdAndProductIdAndVariantRef(
@@ -2448,22 +2517,23 @@ public class OrderServiceImpl implements OrderService {
         orderStatusHistoryRepository.save(h);
     }
 
-    private void recordCompensation(Order order, CompensationType type, String detail, CompensationStatus status) {
-        recordCompensation(order, type, detail, status, null);
+    private OrderCompensation recordCompensation(Order order, CompensationType type, String detail, CompensationStatus status) {
+        return recordCompensation(order, type, detail, status, null);
     }
 
-    private void recordCompensation(Order order, CompensationType type, String detail, CompensationStatus status, String errorMessage) {
+    private OrderCompensation recordCompensation(Order order, CompensationType type, String detail, CompensationStatus status, String errorMessage) {
         OrderCompensation comp = new OrderCompensation();
         comp.setOrder(order);
         comp.setType(type);
         comp.setDetail(detail);
         comp.setStatus(status);
         comp.setErrorMessage(errorMessage);
-        comp.setAttempts(1);
+        comp.setAttempts(status == CompensationStatus.PENDING ? 0 : 1);
         if (status == CompensationStatus.COMPLETED) {
             comp.setCompletedAt(Instant.now());
         }
         compensationRepository.save(comp);
+        return comp;
     }
 
     /**
@@ -2485,6 +2555,24 @@ public class OrderServiceImpl implements OrderService {
                     adj.setNewStock(0);
                     adj.setReason(AdjustmentReason.ORDER_CANCELLED);
                     adj.setNote("Bundle order #" + orderId + " cancelled — bundle: " + item.getBundleName());
+                    adj.setOrderId(orderId);
+                    adjustmentRepository.save(adj);
+                }
+                return;
+            }
+
+            if (item.getKit() != null) {
+                // Kit lines have no product of their own, so audit each selected component.
+                for (OrderKitSelection oks : item.getKitSelections()) {
+                    if (oks.getProduct() == null) continue;
+                    InventoryAdjustment adj = new InventoryAdjustment();
+                    adj.setProduct(oks.getProduct());
+                    adj.setVariant(oks.getVariant());
+                    adj.setDelta(item.getQuantity() * oks.getQuantity());
+                    adj.setPreviousStock(0);
+                    adj.setNewStock(0);
+                    adj.setReason(AdjustmentReason.ORDER_CANCELLED);
+                    adj.setNote("Kit order #" + orderId + " cancelled — kit: " + item.getKitName());
                     adj.setOrderId(orderId);
                     adjustmentRepository.save(adj);
                 }
@@ -4023,6 +4111,8 @@ public class OrderServiceImpl implements OrderService {
         order.setPaymentIntentId(paymentIntent.id());
         order.setPaymentClientSecret(paymentIntent.clientSecret());
         order.setStatus(OrderStatus.RESERVED);
+        // The buyer was not expecting to pay now, so give them longer than a normal checkout hold.
+        order.setReservationExpiresAt(Instant.now().plus(Duration.ofHours(reviewApprovedHoldHours)));
         orderRepository.save(order);
         recordHistory(order, OrderHistoryEventType.STATUS_CHANGED, ownerId, "Risk review approved");
         publishSseEvent(order, "Risk review approved", "status_update");
@@ -4058,8 +4148,9 @@ public class OrderServiceImpl implements OrderService {
         }
 
         // Delegate stock-restore + order-cancel to the existing cancel pipeline.
-        OrderResponse cancelled = cancelOrderInternal(orderId, order.getUser().getId(),
-                backend.models.enums.CancellationReason.RISK_REJECTED);
+        // A held order has no payment intent yet, so there is nothing to settle with Stripe.
+        doCancelOrder(order, backend.models.enums.CancellationReason.RISK_REJECTED, ownerId, false);
+        OrderResponse cancelled = toResponse(orderRepository.save(order));
 
         review.setStatus(RiskReviewStatus.REJECTED);
         review.setDecidedByUserId(ownerId);
@@ -4459,6 +4550,7 @@ public class OrderServiceImpl implements OrderService {
         Order order = new Order();
         order.setUser(buyer);
         order.setStatus(OrderStatus.RESERVED);
+        order.setReservationExpiresAt(Instant.now().plus(Duration.ofMinutes(holdMinutes)));
         order.setCurrency(currency);
         order.setCompensated(false);
         order.setB2bQuoteId(spec.quoteId());

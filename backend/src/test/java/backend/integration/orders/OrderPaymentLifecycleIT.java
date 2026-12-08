@@ -6,7 +6,10 @@ import backend.models.core.Company;
 import backend.models.core.InventoryLocation;
 import backend.models.core.LocationStock;
 import backend.models.core.Order;
+import backend.models.core.OrderItem;
+import backend.models.core.OrderKitSelection;
 import backend.models.core.Product;
+import backend.models.core.ProductKit;
 import backend.models.core.User;
 import backend.models.enums.CancellationReason;
 import backend.models.enums.OrderStatus;
@@ -15,6 +18,7 @@ import backend.repositories.CompanyRepository;
 import backend.repositories.InventoryLocationRepository;
 import backend.repositories.LocationStockRepository;
 import backend.repositories.OrderRepository;
+import backend.repositories.ProductKitRepository;
 import backend.repositories.ProductRepository;
 import backend.services.impl.orders.OrderCompensationScheduler;
 import backend.services.intf.payments.PaymentService;
@@ -28,6 +32,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +66,7 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
     @Autowired private OrderRepository orderRepository;
     @Autowired private CompanyRepository companyRepository;
     @Autowired private ProductRepository productRepository;
+    @Autowired private ProductKitRepository kitRepository;
     @Autowired private InventoryLocationRepository locationRepository;
     @Autowired private LocationStockRepository locationStockRepository;
     @Autowired private OrderCompensationScheduler scheduler;
@@ -251,7 +257,58 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
         assertEquals(INITIAL_STOCK, stock());
     }
 
+    @Test
+    void shouldReleaseStockWhenARiskReviewIsNeverDecided() throws Exception {
+        Order order = placeOrder(2);
+        jdbcTemplate.update("update orders set status = 'UNDER_REVIEW', payment_intent_id = null where id = ?",
+                order.getId());
+
+        scheduler.compensateStaleOrders();
+        assertEquals(OrderStatus.UNDER_REVIEW, reload(order).getStatus());
+
+        expireHold(order);
+        scheduler.compensateStaleOrders();
+        assertEquals(OrderStatus.FAILED, reload(order).getStatus());
+        assertEquals(INITIAL_STOCK, stock());
+    }
+
     // ── Cancel ────────────────────────────────────────────────────────────────
+
+    /** A kit line has no product of its own, which the inventory audit row used to require. */
+    @Test
+    void shouldRestoreComponentsWhenAKitOrderIsCancelled() throws Exception {
+        ProductKit kit = new ProductKit();
+        kit.setCompany(product.getCompany());
+        kit.setName("Starter kit");
+        kit = kitRepository.save(kit);
+
+        Order order = new Order();
+        order.setUser(buyer);
+        order.setStatus(OrderStatus.PAID);
+        order.setTotalAmount(new BigDecimal("50.00"));
+        OrderItem item = new OrderItem();
+        item.setOrder(order);
+        item.setKit(kit);
+        item.setKitName(kit.getName());
+        item.setProductName(kit.getName());
+        item.setQuantity(1);
+        item.setUnitPrice(new BigDecimal("50.00"));
+        OrderKitSelection selection = new OrderKitSelection();
+        selection.setOrderItem(item);
+        selection.setSlotName("Widget");
+        selection.setProduct(product);
+        selection.setProductName(product.getName());
+        selection.setQuantity(2);
+        selection.setUnitPrice(new BigDecimal("25.00"));
+        item.setKitSelections(new ArrayList<>(List.of(selection)));
+        order.setItems(new ArrayList<>(List.of(item)));
+        order = orderRepository.save(order);
+
+        cancel(order, buyer, 200);
+
+        assertEquals(OrderStatus.CANCELLED, reload(order).getStatus());
+        assertEquals(INITIAL_STOCK + 2, stock());
+    }
 
     @Test
     void shouldVoidThePaymentAndRestoreStockWhenBuyerCancelsAnUnpaidOrder() throws Exception {
@@ -354,7 +411,7 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
     }
 
     private void expireHold(Order order) {
-        jdbcTemplate.update("update orders set created_at = now() - interval '1 day' where id = ?", order.getId());
+        jdbcTemplate.update("update orders set reservation_expires_at = now() - interval '1 minute' where id = ?", order.getId());
     }
 
     private Order reload(Order order) {

@@ -45,6 +45,25 @@ The order domain handles pricing, stock reservation, payment intents, tax, shipp
 
 Order and inventory changes are consistency-critical. Preserve transaction boundaries, locking, idempotency, and compensation when changing these flows.
 
+### Payment lifecycle
+
+An order is created `RESERVED`: stock, coupon uses, and points are taken, and a Stripe payment intent is created for the total. `orders.reservation_expires_at` says when that hold ends. Stripe is always asked before anything is released:
+
+| Event | Result |
+|---|---|
+| Payment succeeds | The amount and currency are read back from Stripe. If they match, the order becomes `PAID`. If not, it becomes `FAILED` and is refunded |
+| Card declined | The order stays `RESERVED`, so the buyer can try another card until the hold ends |
+| Hold ends, or the buyer or merchant cancels an unpaid order | The intent is voided first, then everything is released. If Stripe has already collected, an expiring order becomes `PAID` and a cancelled one is refunded. If the payment is still processing, expiry waits and cancelling returns `409` |
+| Cancel after payment (`PAID`, `PACKED`) | Everything is released and the payment is refunded |
+| Payment arrives for a closed order | One full refund |
+
+Rules to preserve:
+
+- Lock the order with `OrderRepository.findFreshForUpdate` before changing a payment-driven status.
+- Release through `releaseHeldOrder`, in the same transaction as the status change. If it fails, the order keeps its status and the scheduler retries.
+- Never call Stripe inside that transaction. Commit a `PENDING` refund row with the status change and run it after commit.
+- Stock goes back to the locations in `order_item_allocations`.
+
 ## Inventory and Purchasing
 
 Company operations include stock by location, adjustments, low-stock/restock workflows, supplier purchase orders, and inventory transfers between locations.
