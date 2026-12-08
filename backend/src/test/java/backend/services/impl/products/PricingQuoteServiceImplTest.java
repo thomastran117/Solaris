@@ -1,6 +1,7 @@
 package backend.services.impl.products;
 
 import backend.dtos.requests.pricing.PricingQuoteRequest;
+import backend.dtos.responses.pricing.LineAvailabilityResponse;
 import backend.dtos.responses.pricing.PricingQuoteResponse;
 import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.ResourceNotFoundException;
@@ -26,8 +27,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -230,14 +234,152 @@ class PricingQuoteServiceImplTest {
     }
 
     @Test
-    void quote_productNotListed_throwsBadRequest() {
+    void quote_hiddenProduct_isQuotable_likeOrderCreation() {
+        // listed=false hides a product from browse/search, but it stays buyable by direct link.
         PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
-
         Product product = product();
         product.setListed(false);
         when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
+        stubEngine();
+
+        PricingQuoteResponse resp = service.quote(req, null);
+
+        assertTrue(resp.availability().get(0).available());
+    }
+
+    @Test
+    void quote_productNotActive_throwsBadRequest() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
+        Product product = product();
+        product.setStatus(ProductStatus.DRAFT);
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
 
         assertThrows(BadRequestException.class, () -> service.quote(req, null));
+    }
+
+    // ─── availability ─────────────────────────────────────────────────────────
+
+    @Test
+    void availability_outOfStockVariant_isReportedPerLine() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, VARIANT_ID));
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product()));
+        ProductVariant variant = new ProductVariant();
+        variant.setId(VARIANT_ID);
+        variant.setPrice(new BigDecimal("12.00"));
+        variant.setStock(0);
+        when(variantRepository.findByIdAndProductId(VARIANT_ID, PRODUCT_ID)).thenReturn(Optional.of(variant));
+        stubEngine();
+
+        LineAvailabilityResponse line = service.quote(req, null).availability().get(0);
+
+        assertFalse(line.available());
+        assertEquals(LineAvailabilityResponse.OUT_OF_STOCK, line.reason());
+        assertEquals(0, line.availableQuantity());
+    }
+
+    @Test
+    void availability_variantNotPurchasable() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, VARIANT_ID));
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product()));
+        ProductVariant variant = new ProductVariant();
+        variant.setPrice(new BigDecimal("12.00"));
+        variant.setStock(10);
+        variant.setPurchasable(false);
+        when(variantRepository.findByIdAndProductId(VARIANT_ID, PRODUCT_ID)).thenReturn(Optional.of(variant));
+        stubEngine();
+
+        assertEquals(LineAvailabilityResponse.NOT_PURCHASABLE, service.quote(req, null).availability().get(0).reason());
+    }
+
+    @Test
+    void availability_productWithVariants_requiresAVariant() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product()));
+        when(variantRepository.existsByProductId(PRODUCT_ID)).thenReturn(true);
+        stubEngine();
+
+        assertEquals(LineAvailabilityResponse.VARIANT_REQUIRED, service.quote(req, null).availability().get(0).reason());
+    }
+
+    @Test
+    void availability_preorderItem_needsTheCompanySwitchToo() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
+        Product product = product();
+        product.setStock(0);
+        product.setPreorderEnabled(true);
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
+        stubEngine();
+
+        // Company pre-orders are off by default: order creation would reject this line.
+        assertEquals(LineAvailabilityResponse.OUT_OF_STOCK, service.quote(req, null).availability().get(0).reason());
+
+        product.getCompany().setPreordersEnabled(true);
+        assertTrue(service.quote(req, null).availability().get(0).available());
+    }
+
+    @Test
+    void availability_preorderVariant_needsTheCompanySwitchToo() {
+        PricingQuoteRequest req = request(productItem(PRODUCT_ID, VARIANT_ID));
+        Product product = product();
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
+        ProductVariant variant = new ProductVariant();
+        variant.setPrice(new BigDecimal("12.00"));
+        variant.setStock(0);
+        variant.setPreorderEnabled(true);
+        when(variantRepository.findByIdAndProductId(VARIANT_ID, PRODUCT_ID)).thenReturn(Optional.of(variant));
+        stubEngine();
+
+        assertFalse(service.quote(req, null).availability().get(0).available());
+
+        product.getCompany().setPreordersEnabled(true);
+        assertTrue(service.quote(req, null).availability().get(0).available());
+    }
+
+    @Test
+    void availability_duplicateLines_areCheckedAgainstCombinedDemand() {
+        PricingQuoteRequest.Item first = productItem(PRODUCT_ID, VARIANT_ID);
+        first.setQuantity(3);
+        PricingQuoteRequest.Item second = productItem(PRODUCT_ID, VARIANT_ID);
+        second.setQuantity(3);
+        PricingQuoteRequest req = new PricingQuoteRequest();
+        req.setItems(List.of(first, second));
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product()));
+        ProductVariant variant = new ProductVariant();
+        variant.setPrice(new BigDecimal("12.00"));
+        variant.setStock(5);
+        when(variantRepository.findByIdAndProductId(VARIANT_ID, PRODUCT_ID)).thenReturn(Optional.of(variant));
+        stubEngine();
+
+        List<LineAvailabilityResponse> lines = service.quote(req, null).availability();
+
+        // 3 + 3 > 5: neither line can be ordered as requested, though each fits on its own.
+        assertEquals(2, lines.size());
+        for (int i = 0; i < 2; i++) {
+            assertEquals(i, lines.get(i).index());
+            assertFalse(lines.get(i).available());
+            assertEquals(LineAvailabilityResponse.INSUFFICIENT_STOCK, lines.get(i).reason());
+            assertEquals(5, lines.get(i).availableQuantity());
+        }
+    }
+
+    @Test
+    void stockAvailability_rules() {
+        assertTrue(PricingQuoteServiceImpl.stockAvailability(0, 3, null, false).available(), "untracked");
+        assertTrue(PricingQuoteServiceImpl.stockAvailability(0, 3, 3, false).available(), "exact stock");
+        assertTrue(PricingQuoteServiceImpl.stockAvailability(0, 3, 0, true).available(), "backorder/pre-order");
+        LineAvailabilityResponse short_ = PricingQuoteServiceImpl.stockAvailability(1, 3, 2, false);
+        assertFalse(short_.available());
+        assertEquals(LineAvailabilityResponse.INSUFFICIENT_STOCK, short_.reason());
+        assertEquals(2, short_.availableQuantity());
+        assertEquals(1, short_.index());
+    }
+
+    private void stubEngine() {
+        when(userRepository.findSegmentIdsByUserId(any())).thenReturn(List.of());
+        when(pricingEngine.quote(any())).thenReturn(new PricingResult(
+                List.of(), List.of(), BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ZERO, null,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ZERO,
+                backend.models.enums.TaxSource.NONE, BigDecimal.TEN, List.of()));
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────

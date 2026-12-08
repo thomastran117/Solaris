@@ -1191,8 +1191,9 @@ public class ProductServiceImpl implements ProductService {
     public CatalogSearchResponse searchMarketplaceCatalog(
             UUID marketplaceId, String q, String category, String brand,
             BigDecimal minPrice, BigDecimal maxPrice, Boolean featured, UUID vendorId,
-            int page, int size, String sort, String direction) {
+            int page, int size, String sort, String direction, Boolean inStock) {
 
+        requireValidPriceRange(minPrice, maxPrice);
         if (!marketplaceProfileRepository.existsByCompanyId(marketplaceId)) {
             throw new ResourceNotFoundException("Marketplace not found");
         }
@@ -1200,9 +1201,9 @@ public class ProductServiceImpl implements ProductService {
             throw new BadRequestException("Page number too large. Maximum page is 10,000.");
         }
         final int clampedSize = Math.min(size, 50);
-        String cacheKey = String.format("marketplace:search:%s:%s:%s:%s:%s:%s:%s:%s:%d:%d:%s:%s",
+        String cacheKey = String.format("marketplace:search:%s:%s:%s:%s:%s:%s:%s:%s:%d:%d:%s:%s:%s",
                 marketplaceId, q, category, brand, minPrice, maxPrice, featured,
-                vendorId, page, clampedSize, sort, direction);
+                vendorId, page, clampedSize, sort, direction, inStock);
         return singleFlightCache.getOrLoad(cacheKey, cacheTtl, () -> {
         // "relevance" (the default) lets function_score (pin + boost) drive the order via _score;
         // field sorts tolerate documents indexed before that sort key existed. See CatalogSort.
@@ -1231,6 +1232,7 @@ public class ProductServiceImpl implements ProductService {
             if (brand    != null) bq.filter(TermQuery.of(t -> t.field("brand").value(brand))._toQuery());
             if (featured != null) bq.filter(TermQuery.of(t -> t.field("featured").value(featured))._toQuery());
             if (vendorIdStr != null) bq.filter(TermQuery.of(t -> t.field("vendorId").value(vendorIdStr))._toQuery());
+            if (Boolean.TRUE.equals(inStock)) bq.filter(TermQuery.of(t -> t.field("inStock").value(true))._toQuery());
             if (minPrice != null || maxPrice != null) {
                 final Double minVal = minPrice != null ? minPrice.doubleValue() : null;
                 final Double maxVal = maxPrice != null ? maxPrice.doubleValue() : null;
@@ -1294,15 +1296,16 @@ public class ProductServiceImpl implements ProductService {
     public CatalogSearchResponse searchCompanyCatalog(
             UUID companyId, String q, String category, String brand,
             BigDecimal minPrice, BigDecimal maxPrice,
-            int page, int size, String sort, String direction) {
+            int page, int size, String sort, String direction, Boolean inStock) {
 
+        requireValidPriceRange(minPrice, maxPrice);
         if (!companyRepository.existsById(companyId)) {
             throw new ResourceNotFoundException("Company not found");
         }
         final int clampedSize = Math.min(size, 50);
-        String cacheKey = String.format("company:search:%s:%s:%s:%s:%s:%s:%d:%d:%s:%s",
+        String cacheKey = String.format("company:search:%s:%s:%s:%s:%s:%s:%d:%d:%s:%s:%s",
                 companyId, q, category, brand, minPrice, maxPrice,
-                page, clampedSize, sort, direction);
+                page, clampedSize, sort, direction, inStock);
         return singleFlightCache.getOrLoad(cacheKey, cacheTtl, () -> {
             CatalogSort catalogSort = CatalogSort.resolve(sort, direction);
             Pageable pageable = PageRequest.of(page, clampedSize, catalogSort.jpaSort());
@@ -1324,6 +1327,7 @@ public class ProductServiceImpl implements ProductService {
                 }
                 if (category != null) bq.filter(TermQuery.of(t -> t.field("category").value(category))._toQuery());
                 if (brand    != null) bq.filter(TermQuery.of(t -> t.field("brand").value(brand))._toQuery());
+                if (Boolean.TRUE.equals(inStock)) bq.filter(TermQuery.of(t -> t.field("inStock").value(true))._toQuery());
                 if (minPrice != null || maxPrice != null) {
                     final Double minVal = minPrice != null ? minPrice.doubleValue() : null;
                     final Double maxVal = maxPrice != null ? maxPrice.doubleValue() : null;
@@ -1371,7 +1375,8 @@ public class ProductServiceImpl implements ProductService {
                 log.warn("[COMPANY CATALOG SEARCH] Elasticsearch unavailable: {}", e.getMessage());
                 boolean hasFilters = (q != null && !q.isBlank())
                         || category != null || brand != null
-                        || minPrice != null || maxPrice != null;
+                        || minPrice != null || maxPrice != null
+                        || Boolean.TRUE.equals(inStock);
                 if (hasFilters) {
                     throw new ServiceUnavaliableException("Search is temporarily unavailable. Please try again shortly.");
                 }
@@ -1786,6 +1791,31 @@ public class ProductServiceImpl implements ProductService {
         }, new TypeReference<List<SimilarProductResponse>>() {});
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<SimilarProductResponse> getMarketplaceSimilarProducts(UUID marketplaceId, UUID productId, int limit) {
+        int clampedLimit = Math.max(1, Math.min(limit, 20));
+        Product source = productRepository
+                .findByIdAndMarketplaceIdAndMarketplaceListedTrueAndStatus(productId, marketplaceId, ProductStatus.ACTIVE)
+                .orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+
+        // Candidates come from the vendor's own similarity pipeline (manual, pre-computed, search,
+        // featured); widen the pool so the marketplace filter below still fills the requested slots.
+        List<SimilarProductResponse> candidates = getSimilarProducts(source.getCompany().getId(), productId, 20);
+        if (candidates.isEmpty()) return List.of();
+
+        // Only listings that are publicly browsable on THIS marketplace: same marketplace, ACTIVE,
+        // marketplace-listed, listed (not hidden) and from an APPROVED vendor.
+        List<Product> rows = productRepository.findAllByIdInAndMarketplaceId(
+                candidates.stream().map(SimilarProductResponse::id).toList(), marketplaceId);
+        Map<UUID, MarketplaceVendor> vendors = buildVendorMap(marketplaceId, rows);
+        Set<UUID> visible = rows.stream()
+                .filter(p -> p.isListed() && isMarketplaceVisible(p, vendors.get(p.getCompany().getId())))
+                .map(Product::getId)
+                .collect(Collectors.toSet());
+        return candidates.stream().filter(c -> visible.contains(c.id())).limit(clampedLimit).toList();
+    }
+
     private List<UUID> findAutoSimilarIds(Product source, int remaining, Set<UUID> excludeIds) {
         String companyIdStr = source.getCompany().getId().toString();
         BoolQuery.Builder bq = new BoolQuery.Builder()
@@ -1951,6 +1981,13 @@ public class ProductServiceImpl implements ProductService {
      * Elasticsearch filters so a document that went stale since indexing is dropped. A product
      * without a MarketplaceVendor row is a first-party listing and always visible.
      */
+    /** A price window whose lower bound exceeds its upper bound can match nothing — reject it. */
+    static void requireValidPriceRange(BigDecimal minPrice, BigDecimal maxPrice) {
+        if (minPrice != null && maxPrice != null && minPrice.compareTo(maxPrice) > 0) {
+            throw new BadRequestException("minPrice must not be greater than maxPrice");
+        }
+    }
+
     static boolean isMarketplaceVisible(Product p, MarketplaceVendor vendor) {
         return p.getStatus() == ProductStatus.ACTIVE
                 && p.isMarketplaceListed()
@@ -2004,7 +2041,10 @@ public class ProductServiceImpl implements ProductService {
                 product.isPurchasable(),
                 product.getCreatedAt(),
                 product.getUpdatedAt(),
-                activePromotion
+                activePromotion,
+                product.isListed(),
+                product.isPreorderEnabled(),
+                product.getPreorderExpectedDate()
         );
     }
 

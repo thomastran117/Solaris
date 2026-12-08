@@ -36,4 +36,12 @@ public class MarketplaceCatalogProductResponse {
     private Instant createdAt;
     private Instant updatedAt;
     private ActivePromotionSummary activePromotion;
+    /**
+     * False for products hidden from browse/search (still buyable by direct link). The storefront
+     * renders them with robots noindex and without structured data.
+     */
+    private boolean listed;
+    /** Product-level pre-order; variants carry their own flags. */
+    private boolean preorderEnabled;
+    private Instant preorderExpectedDate;
 }
