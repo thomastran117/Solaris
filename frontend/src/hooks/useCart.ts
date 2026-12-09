@@ -119,11 +119,21 @@ export function useCart() {
     },
   });
 
-  /** Applies a change to one line and saves that line. */
-  function put(lines: CartLine[], lineId: string, action: UnknownAction) {
-    const line = applyTo(lines, action).find((l) => l.lineId === lineId);
-    if (!line) return;
-    mutate({ action, send: () => cartApi.putItem(toCartItemInput(line)) });
+  /**
+   * Applies a change to one line and saves that line. What to save is read when it is this change's
+   * turn, so two quick additions add up even if both started from the same cart.
+   */
+  function put(lineId: string, action: UnknownAction) {
+    mutate({
+      action,
+      send: () => {
+        const line = queryClient
+          .getQueryData(account.queryKey)
+          ?.find((l) => l.lineId === lineId);
+        // Removed again by a later change: nothing to save.
+        return line ? cartApi.putItem(toCartItemInput(line)) : cartApi.get();
+      },
+    });
   }
 
   const lines = signedIn ? (query.data ?? []) : guest.lines;
@@ -145,7 +155,7 @@ export function useCart() {
       }
       // The new quantity depends on what is already there, so wait for the cart if needed.
       queryClient.ensureQueryData(account).then(
-        (current) => put(current, cartLineId(line), action),
+        () => put(cartLineId(line), action),
         (error: unknown) =>
           toast.error("We couldn't add this to your cart", {
             description: apiErrorMessage(error, "Please try again."),
@@ -154,13 +164,13 @@ export function useCart() {
     },
     setQuantity: ({ lineId }: CartLine, quantity: number) => {
       const action = setQuantity({ lineId, quantity });
-      if (signedIn) put(lines, lineId, action);
+      if (signedIn) put(lineId, action);
       else dispatch(action);
     },
     /** The shopper has seen the new price; stop pointing it out. */
     acceptPrice: ({ lineId }: CartLine, price: number) => {
       const action = acceptPrice({ lineId, price });
-      if (signedIn) put(lines, lineId, action);
+      if (signedIn) put(lineId, action);
       else dispatch(action);
     },
     /** A line that is still being saved has no id yet and can't be removed. */
@@ -176,6 +186,25 @@ export function useCart() {
       if (signedIn) mutate({ action: clearCart(), send: cartApi.clear });
       else dispatch(clearCart());
     },
+    /**
+     * Resolves once every change has reached the server. Wait for it before ordering: a late change
+     * would put an ordered item back in the cart.
+     */
+    settled: () =>
+      new Promise<void>((resolve) => {
+        const cache = queryClient.getMutationCache();
+        const done = () =>
+          queryClient.isMutating({ mutationKey: cartKeys.all }) === 0;
+        if (done()) {
+          resolve();
+          return;
+        }
+        const unsubscribe = cache.subscribe(() => {
+          if (!done()) return;
+          unsubscribe();
+          resolve();
+        });
+      }),
     /** Drops lines that were just ordered. The server has already removed them from its cart. */
     forget: (ordered: CartLine[]) => {
       const action = removeLines(ordered.map((l) => l.lineId));

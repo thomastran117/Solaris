@@ -4885,14 +4885,18 @@ public class OrderServiceImpl implements OrderService {
         Map<UUID, MarketplaceVendor> vendorById = marketplaceVendorRepository.findAllById(byVendor.keySet())
                 .stream().collect(Collectors.toMap(MarketplaceVendor::getId, v -> v));
 
-        // Distribute the actually-collected total across every line by value. allLinesNet is the
-        // post-promotion subtotal (pre order-level discount); order.getTotalAmount() is the charged
-        // amount after coupon/loyalty/premium. scale is in (0,1]; never scale up (tax/shipping could
-        // push the charged total above line value — vendors are not credited platform-collected tax).
+        // Distribute what was collected for the goods across every line by value. allLinesNet is the
+        // post-promotion subtotal; the charged total is lower after loyalty and Premium. Shipping and
+        // tax are not the vendors' money, so they must not make up for those discounts.
         BigDecimal allLinesNet = items.stream().map(this::lineNet).reduce(BigDecimal.ZERO, BigDecimal::add);
         // Store credit is the platform's money, so it counts as collected.
         BigDecimal collected = order.getTotalAmount() != null
-                ? order.getTotalAmount().add(MoneyUtil.fromCents(order.getCreditAppliedCents())) : allLinesNet;
+                ? order.getTotalAmount()
+                        .add(MoneyUtil.fromCents(order.getCreditAppliedCents()))
+                        .subtract(MoneyUtil.fromCents(order.getShippingCostCents()))
+                        .subtract(order.getTaxAmount() != null ? order.getTaxAmount() : BigDecimal.ZERO)
+                        .max(BigDecimal.ZERO)
+                : allLinesNet;
         BigDecimal scale = (allLinesNet.signum() > 0 && collected.compareTo(allLinesNet) < 0)
                 ? collected.divide(allLinesNet, 10, RoundingMode.HALF_UP)
                 : BigDecimal.ONE;

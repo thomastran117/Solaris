@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ vi.mock("../api/cart", async (original) => ({
 }));
 vi.mock("../api/pricing", () => ({ pricingApi: { quote } }));
 
+const { useCart } = await import("./useCart");
 const CartPage = (await import("../views/CartPage")).default;
 
 const item = (overrides: Partial<CartItem> = {}): CartItem => ({
@@ -68,12 +70,72 @@ function renderCart({ guest = false, lines = [] as ProductCartLine[] } = {}) {
   return renderWithProviders(<CartPage />, { store });
 }
 
+function renderHookCart() {
+  let current!: ReturnType<typeof useCart>;
+  function Probe() {
+    const value = useCart();
+    useEffect(() => {
+      current = value;
+    });
+    return null;
+  }
+  const base = makeStore().getState();
+  const store = makeStore({
+    auth: {
+      ...base.auth,
+      ...signedIn({ userId: "u1" }),
+      sessionRestored: true,
+    },
+  });
+  store.dispatch(hydrateCart([]));
+  renderWithProviders(<Probe />, { store });
+  return { cart: () => current };
+}
+
 const quantityOf = (name: string) =>
   screen.getByRole("group", { name: `Quantity of ${name}` });
 
 beforeEach(() => {
   vi.resetAllMocks();
   quote.mockResolvedValue({ data: { finalTotal: 20, subtotal: 20 } });
+});
+
+describe("adding and ordering", () => {
+  it("adds up two additions made while the cart is loading", async () => {
+    let load!: (value: { data: Cart }) => void;
+    get.mockReturnValue(new Promise((resolve) => (load = resolve)));
+    putItem.mockImplementation((input: CartItemInput) =>
+      Promise.resolve(response(item({ quantity: input.quantity })))
+    );
+    const { cart } = renderHookCart();
+    const { lineId: _lineId, ...line } = guestLine;
+    act(() => {
+      cart().add({ ...line, quantity: 1 });
+      cart().add({ ...line, quantity: 1 });
+    });
+    await act(async () => load(response()));
+
+    await waitFor(() => expect(putItem).toHaveBeenCalledTimes(2));
+    expect(putItem.mock.lastCall![0].quantity).toBe(2);
+    await waitFor(() => expect(cart().count).toBe(2));
+  });
+
+  it("settles only after pending changes have been saved", async () => {
+    get.mockResolvedValue(response(item()));
+    let save!: (value: { data: Cart }) => void;
+    putItem.mockReturnValue(new Promise((resolve) => (save = resolve)));
+    const { cart } = renderHookCart();
+    await waitFor(() => expect(cart().ready).toBe(true));
+    await act(async () => cart().setQuantity(cart().lines[0], 4));
+
+    const settled = vi.fn();
+    void cart().settled().then(settled);
+    await act(async () => undefined);
+    expect(settled).not.toHaveBeenCalled();
+
+    await act(async () => save(response(item({ quantity: 4 }))));
+    await waitFor(() => expect(settled).toHaveBeenCalled());
+  });
 });
 
 describe("account cart", () => {
