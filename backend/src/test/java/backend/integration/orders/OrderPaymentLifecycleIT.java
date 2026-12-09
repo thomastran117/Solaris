@@ -409,7 +409,7 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
         String json = mockMvc.perform(post("/orders")
                         .header("Authorization", bearer(accessTokenFor(buyer)))
                         .contentType("application/json")
-                        .content(objectMapper.writeValueAsString(body)))
+                        .content(objectMapper.writeValueAsString(withCheckoutTotals(buyer, body))))
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString();
         JsonNode data = objectMapper.readTree(json).get("data");

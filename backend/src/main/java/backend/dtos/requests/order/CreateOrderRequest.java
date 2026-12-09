@@ -23,6 +23,22 @@ public class CreateOrderRequest {
     @Size(min = 3, max = 3, message = "Currency must be a 3-letter ISO code")
     private String currency = "USD";
 
+    /**
+     * Total the buyer agreed to pay. The order is refused with {@code QUOTE_CHANGED} when it would
+     * cost anything else.
+     */
+    @NotNull(message = "expectedTotalCents is required")
+    @Min(value = 0, message = "expectedTotalCents cannot be negative")
+    private Long expectedTotalCents;
+
+    /** From {@code POST /checkout/shipping-rates}. Required when something has to be delivered. */
+    @Size(max = 64)
+    private String shippingQuoteId;
+
+    /** The rate chosen from that quote. */
+    @Size(max = 255)
+    private String shippingRateId;
+
     /** Optional coupon code to apply at checkout. Validated and applied in the order service. */
     @Size(max = 50)
     private String couponCode;

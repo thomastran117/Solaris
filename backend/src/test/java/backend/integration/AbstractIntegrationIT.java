@@ -219,4 +219,42 @@ public abstract class AbstractIntegrationIT {
         body.put("captcha", "test-captcha");
         return objectMapper.writeValueAsString(body);
     }
+
+    /**
+     * Completes a {@code POST /orders} body the way checkout does: picks the first shipping rate and
+     * agrees to the quoted total. When the cart cannot be quoted the body is sent as it is, so a test
+     * can check how the order itself is refused.
+     */
+    protected java.util.Map<String, Object> withCheckoutTotals(User buyer, java.util.Map<String, Object> order)
+            throws Exception {
+        java.util.Map<String, Object> body = new java.util.LinkedHashMap<>(order);
+        java.util.Map<String, Object> quote = new java.util.LinkedHashMap<>();
+        for (String field : new String[]{"items", "currency", "couponCode", "pickupLocationId"}) {
+            quote.put(field, order.get(field));
+        }
+        if (!"PICKUP".equals(order.get("fulfillmentMethod"))) {
+            quote.put("destinationCountry", order.get("shipCountry"));
+            quote.put("destinationState", order.get("shipState"));
+            quote.put("destinationPostalCode", order.get("shipPostalCode"));
+            com.fasterxml.jackson.databind.JsonNode shipping = checkoutData(buyer, "/checkout/shipping-rates", body);
+            if (shipping.path("rates").size() > 0) {
+                body.put("shippingQuoteId", shipping.get("shippingQuoteId").asText());
+                body.put("shippingRateId", shipping.at("/rates/0/rateId").asText());
+                quote.put("shippingAmount", backend.utils.MoneyUtil.fromCents(shipping.at("/rates/0/totalCents").asLong()));
+            }
+        }
+        com.fasterxml.jackson.databind.JsonNode total = checkoutData(buyer, "/pricing/quote", quote).path("finalTotal");
+        body.put("expectedTotalCents", total.isMissingNode() ? 0L : backend.utils.MoneyUtil.toCents(total.decimalValue()));
+        return body;
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode checkoutData(User buyer, String path, Object body) throws Exception {
+        String json = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path)
+                        .header("Authorization", bearer(accessTokenFor(buyer)))
+                        .header("User-Agent", TEST_USER_AGENT)
+                        .contentType("application/json")
+                        .content(objectMapper.writeValueAsString(body)))
+                .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(json).path("data");
+    }
 }

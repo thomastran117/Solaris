@@ -214,7 +214,7 @@ class OrderIdempotencyIT extends AbstractIntegrationIT {
                         .header("Authorization", bearer(accessTokenFor(user)))
                         .header("Idempotency-Key", key)
                         .contentType("application/json")
-                        .content(objectMapper.writeValueAsString(body)))
+                        .content(objectMapper.writeValueAsString(withCheckoutTotals(user, body))))
                 .andReturn().getResponse();
     }
 

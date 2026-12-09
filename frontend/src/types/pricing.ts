@@ -17,6 +17,8 @@ export interface PricingQuoteRequest {
   couponCode?: string;
   currency?: string;
   shippingAmount?: number;
+  /** Pickup: tax is computed for the store instead of the destination. */
+  pickupLocationId?: string;
   /** Without a destination the quote returns zero tax (taxSource NONE). */
   destinationCountry?: string;
   destinationState?: string;

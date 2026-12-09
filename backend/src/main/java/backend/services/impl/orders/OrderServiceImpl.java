@@ -83,7 +83,9 @@ import backend.repositories.VendorBalanceRepository;
 import backend.repositories.MarketplaceVendorRepository;
 import backend.repositories.OrderItemRepository;
 import backend.repositories.SubOrderRepository;
+import backend.services.impl.shipping.ParcelRequests;
 import backend.services.intf.cart.CartService;
+import backend.services.intf.checkout.CheckoutShippingService;
 import backend.services.intf.pricing.CommissionEngine;
 import backend.services.intf.promotions.LoyaltyService;
 import backend.repositories.CouponPerUserCountRepository;
@@ -97,6 +99,7 @@ import backend.dtos.shipping.ShippingRate;
 import backend.dtos.shipping.ShippingRateRequest;
 import backend.services.intf.shipping.ShippingRateService;
 import backend.utils.MoneyUtil;
+import backend.utils.StripeMinimum;
 import backend.repositories.LocationStockRepository;
 import backend.repositories.OrderCompensationRepository;
 import backend.repositories.OrderPaymentView;
@@ -248,6 +251,7 @@ public class OrderServiceImpl implements OrderService {
     private final TrackingService trackingService;
     private final OrderRequestRepository orderRequestRepository;
     private final CartService cartService;
+    private final CheckoutShippingService checkoutShippingService;
     private backend.kafka.producers.NotificationEventPublisher notificationEventPublisher;
     private OutboundWebhookEventPublisher outboundWebhookEventPublisher;
     private backend.services.intf.marketing.WorkflowEnrollmentService workflowEnrollmentService;
@@ -300,7 +304,8 @@ public class OrderServiceImpl implements OrderService {
             OrderFulfillmentEventPublisher fulfillmentEventPublisher,
             TrackingService trackingService,
             OrderRequestRepository orderRequestRepository,
-            CartService cartService) {
+            CartService cartService,
+            CheckoutShippingService checkoutShippingService) {
         this.orderRepository = orderRepository;
         this.compensationRepository = compensationRepository;
         this.productRepository = productRepository;
@@ -344,6 +349,7 @@ public class OrderServiceImpl implements OrderService {
         this.trackingService = trackingService;
         this.orderRequestRepository = orderRequestRepository;
         this.cartService = cartService;
+        this.checkoutShippingService = checkoutShippingService;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -450,6 +456,18 @@ public class OrderServiceImpl implements OrderService {
         }
 
         Order reserved = reservation.order();
+        if (reservation.amountInCents() == 0) {
+            OrderResponse response;
+            try {
+                response = self().completeFreeOrder(reserved.getId());
+            } catch (Exception e) {
+                failReservedOrderQuietly(reserved, "Failed to complete free order: " + e.getMessage(), null);
+                throw e;
+            }
+            sendReceiptQuietly(reservation, response);
+            return response;
+        }
+
         PaymentIntentResult paymentIntent;
         try {
             paymentIntent = paymentService.createPaymentIntent(
@@ -482,12 +500,31 @@ public class OrderServiceImpl implements OrderService {
 
         // Receipt email is best-effort and runs AFTER the PaymentIntent is committed, so an email
         // failure can never roll back the attachment or orphan the intent.
+        sendReceiptQuietly(reservation, response);
+        return response;
+    }
+
+    private void sendReceiptQuietly(OrderReservation reservation, OrderResponse response) {
         try {
             emailService.sendOrderReceiptEmail(reservation.email(), reservation.firstName(), response);
         } catch (Exception e) {
-            log.warn("[ORDER] Failed to send receipt email for order {}: {}", reserved.getId(), e.getMessage());
+            log.warn("[ORDER] Failed to send receipt email for order {}: {}", response.getId(), e.getMessage());
         }
-        return response;
+    }
+
+    /** Discounts covered the whole order: there is nothing to charge, so Stripe is not involved. */
+    @Transactional
+    public OrderResponse completeFreeOrder(UUID orderId) {
+        Order order = lockOrder(orderId);
+        if (order.getStatus() == OrderStatus.PAID) return toResponse(order); // a retried request got here first
+        if (order.getStatus() != OrderStatus.RESERVED || order.getPaymentIntentId() != null
+                || order.getTotalAmount().signum() != 0) {
+            throw new ConflictException("The order can no longer be completed (status: " + order.getStatus() + ")");
+        }
+        removeFromCart(order);
+        publishOrderWebhookEvent(order, WebhookEventType.ORDER_CREATED);
+        markPaid(order);
+        return toResponse(order);
     }
 
     /**
@@ -534,6 +571,7 @@ public class OrderServiceImpl implements OrderService {
         if (view.status() == OrderStatus.RESERVED && view.paymentIntentId() == null) {
             try {
                 Order order = orderRepository.findById(orderId).orElseThrow();
+                if (order.getTotalAmount().signum() == 0) return self().completeFreeOrder(orderId);
                 PaymentIntentResult intent = paymentService.createPaymentIntent(
                         MoneyUtil.toCents(order.getTotalAmount()), order.getCurrency(), null,
                         Map.of("user_id", String.valueOf(userId), "order_id", String.valueOf(orderId)));
@@ -769,6 +807,12 @@ public class OrderServiceImpl implements OrderService {
                     throw new BadRequestException("Product '" + product.getName() + "' has no variants");
                 }
             }
+
+            // Gift cards are emailed, so a cart with nothing else needs no shipping rate.
+            boolean shippingRequired = fulfillmentMethod == FulfillmentMethod.DELIVERY
+                    && (!bundleItemRequests.isEmpty() || !kitItemRequests.isEmpty()
+                    || products.stream().anyMatch(p -> p.getProductType() != ProductType.GIFT_CARD));
+            ShippingRate shippingRate = shippingRequired ? checkoutShippingService.requireRate(request) : null;
 
             AllocationStrategy strategy = request.getAllocationStrategy() != null
                     ? request.getAllocationStrategy() : AllocationStrategy.HIGHEST_STOCK;
@@ -1118,7 +1162,7 @@ public class OrderServiceImpl implements OrderService {
                     userSegmentIds,
                     currency.toUpperCase(),
                     appliedCouponCode,
-                    null,
+                    shippingRate != null ? MoneyUtil.fromCents(shippingRate.totalCents()) : null,
                     Instant.now(),
                     taxDestination);
             // Single resolve: pass the already-resolved rate so the engine doesn't query the
@@ -1160,13 +1204,18 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
 
-            // Allocate the order's tax across lines proportional to each line's effective total, so
-            // sum(item.taxAmount) == order.taxAmount (shared allocator: last line absorbs rounding).
-            if (pricing.taxAmount() != null && pricing.taxAmount().signum() > 0) {
+            // Allocate the items' tax across lines proportional to each line's effective total, so
+            // sum(item.taxAmount) + shipping tax == order.taxAmount (last line absorbs rounding).
+            long shippingCostCents = MoneyUtil.toCents(pricing.shippingAmount());
+            BigDecimal itemsTax = pricing.taxAmount() == null ? BigDecimal.ZERO : pricing.taxAmount()
+                    .subtract(MoneyUtil.fromCents(shippingTaxCents(
+                            shippingCostCents, resolvedTax.shippingTaxable(), pricing.taxRate())))
+                    .max(BigDecimal.ZERO);
+            if (itemsTax.signum() > 0) {
                 List<BigDecimal> taxWeights = itemsInLineOrder.stream()
                         .map(it -> it.getUnitPrice().multiply(BigDecimal.valueOf(it.getQuantity())))
                         .toList();
-                List<BigDecimal> taxShares = MoneyUtil.allocateProportionally(pricing.taxAmount(), taxWeights);
+                List<BigDecimal> taxShares = MoneyUtil.allocateProportionally(itemsTax, taxWeights);
                 for (int i = 0; i < itemsInLineOrder.size(); i++) {
                     itemsInLineOrder.get(i).setTaxAmount(taxShares.get(i));
                 }
@@ -1203,6 +1252,14 @@ public class OrderServiceImpl implements OrderService {
                     .setScale(0, RoundingMode.HALF_UP)
                     .longValueExact();
 
+            if (request.getExpectedTotalCents() != null && request.getExpectedTotalCents() != amountInCents) {
+                throw new backend.exceptions.http.QuoteChangedException(amountInCents);
+            }
+            if (amountInCents > 0 && amountInCents < StripeMinimum.cents(currency)) {
+                throw new BadRequestException("The order total is below the smallest amount we can charge ("
+                        + MoneyUtil.fromCents(StripeMinimum.cents(currency)) + " " + currency.toUpperCase() + ")");
+            }
+
             // --- Marketplace: stamp vendorId on items BEFORE cascade-save so it's persisted
             //     atomically with the order. SubOrders are wired up after the order is saved.
             boolean hasMarketplaceItems = stampVendorIds(orderItems);
@@ -1237,6 +1294,12 @@ public class OrderServiceImpl implements OrderService {
             order.setReservationExpiresAt(Instant.now().plus(Duration.ofMinutes(holdMinutes)));
             order.setPriorityOrder(user.getTier() == backend.models.enums.UserTier.PREMIUM);
             order.setPremiumDiscountCents(premiumDiscountCents);
+            if (shippingRate != null) {
+                setShippingRate(order, shippingRate);
+                order.setShippingCostCents(shippingCostCents); // after free-shipping promotions
+            } else if (fulfillmentMethod == FulfillmentMethod.DELIVERY) {
+                order.setShippingRateId(SHIPPING_NOT_REQUIRED);
+            }
 
             // Fulfillment method + address snapshot
             order.setFulfillmentMethod(fulfillmentMethod);
@@ -3159,8 +3222,8 @@ public class OrderServiceImpl implements OrderService {
     // Shipping rate shopping (Feature 13)
     // -------------------------------------------------------------------------
 
-    /** Default box dimension (cm) used when a product has no shipping dimensions set. */
-    private static final int DEFAULT_DIM_CM = 10;
+    /** Stored as the rate id of a delivery order with nothing to ship (gift cards only). */
+    private static final String SHIPPING_NOT_REQUIRED = "not-required";
 
     private backend.configurations.environment.EnvironmentSetting environmentSetting;
 
@@ -3309,14 +3372,7 @@ public class OrderServiceImpl implements OrderService {
             throw new ConflictException("Order total changed during rate confirmation, please retry");
         }
 
-        order.setShippingRateId(rate.rateId());
-        order.setShippingCarrier(rate.carrier());
-        order.setShippingServiceCode(rate.serviceCode());
-        order.setShippingServiceName(rate.serviceName());
-        order.setShippingRateCurrency(rate.currency());
-        order.setShippingEstimatedDays(rate.estimatedDays());
-        order.setShippingCostCents(rate.totalCents());
-        order.setShippingRateQuotedAt(Instant.now());
+        setShippingRate(order, rate);
         order.setTotalAmount(MoneyUtil.fromCents(newTotalCents));
 
         // Keep the persisted tax in step with the shipping change: swap the prior shipping tax for the
@@ -3337,6 +3393,17 @@ public class OrderServiceImpl implements OrderService {
         return toResponse(orderRepository.save(order));
     }
 
+    private static void setShippingRate(Order order, ShippingRate rate) {
+        order.setShippingRateId(rate.rateId());
+        order.setShippingCarrier(rate.carrier());
+        order.setShippingServiceCode(rate.serviceCode());
+        order.setShippingServiceName(rate.serviceName());
+        order.setShippingRateCurrency(rate.currency());
+        order.setShippingEstimatedDays(rate.estimatedDays());
+        order.setShippingCostCents(rate.totalCents());
+        order.setShippingRateQuotedAt(Instant.now());
+    }
+
     /** Rates only apply to a customer's RESERVED, DELIVERY order. */
     private void requireRateableOrder(Order order) {
         if (order.getStatus() != OrderStatus.RESERVED) {
@@ -3345,7 +3412,8 @@ public class OrderServiceImpl implements OrderService {
         if (order.getFulfillmentMethod() != null && order.getFulfillmentMethod() != FulfillmentMethod.DELIVERY) {
             throw new BadRequestException("Shipping rates only apply to delivery orders");
         }
-        if (order.getItems() == null || order.getItems().isEmpty()) {
+        if (order.getItems() == null || order.getItems().isEmpty()
+                || SHIPPING_NOT_REQUIRED.equals(order.getShippingRateId())) {
             throw new BadRequestException("Order has no items to ship");
         }
     }
@@ -3353,46 +3421,14 @@ public class OrderServiceImpl implements OrderService {
     private ShippingRateRequest toRateRequest(Order order) {
         OrderItem first = order.getItems().get(0);
         InventoryLocation origin = resolveOrigin(first);
-        int defaultWeightGrams = environmentSetting.getEasyPost().getDefaultWeightGrams();
-
-        int totalGrams = 0;
-        int maxLengthCm = 0;
-        int maxWidthCm = 0;
-        int sumHeightCm = 0;
-        for (OrderItem item : order.getItems()) {
-            Product product = item.getProduct();
-            int qty = Math.max(1, item.getQuantity());
-            // weightGrams defaults to 0 = "unset"; the <= 0 check substitutes the configured default
-            // since 0 is indistinguishable from a vendor simply not filling the field in.
-            int grams = (product != null && product.getWeightGrams() > 0)
-                    ? product.getWeightGrams() : defaultWeightGrams;
-            totalGrams += grams * qty;
-
-            int lengthCm = (product != null && product.getLengthCm() > 0) ? product.getLengthCm() : DEFAULT_DIM_CM;
-            int widthCm = (product != null && product.getWidthCm() > 0) ? product.getWidthCm() : DEFAULT_DIM_CM;
-            int heightCm = (product != null && product.getHeightCm() > 0) ? product.getHeightCm() : DEFAULT_DIM_CM;
-            // Parcel approximation: max footprint, stacked height. Dimensional packing is out of scope (v1).
-            maxLengthCm = Math.max(maxLengthCm, lengthCm);
-            maxWidthCm = Math.max(maxWidthCm, widthCm);
-            sumHeightCm += heightCm * qty;
-        }
-
-        return new ShippingRateRequest(
-                origin != null ? origin.getAddress() : null,
-                origin != null ? origin.getCity() : null,
-                origin != null ? origin.getStateProvince() : null,
-                origin != null ? origin.getPostalCode() : null,
-                origin != null ? origin.getCountry() : null,
-                order.getShipStreet(),
-                order.getShipStreet2(),
-                order.getShipCity(),
-                order.getShipState(),
-                order.getShipPostalCode(),
-                order.getShipCountry(),
-                totalGrams,
-                maxLengthCm,
-                maxWidthCm,
-                sumHeightCm,
+        return ParcelRequests.of(
+                origin,
+                new ParcelRequests.Address(order.getShipStreet(), order.getShipStreet2(), order.getShipCity(),
+                        order.getShipState(), order.getShipPostalCode(), order.getShipCountry()),
+                order.getItems().stream()
+                        .map(item -> new ParcelRequests.Line(item.getProduct(), item.getQuantity()))
+                        .toList(),
+                environmentSetting.getEasyPost().getDefaultWeightGrams(),
                 order.getCurrency());
     }
 
@@ -4064,6 +4100,9 @@ public class OrderServiceImpl implements OrderService {
     @Override
     public OrderResponse approveRiskReview(UUID companyId, UUID orderId, UUID ownerId, RiskDecisionRequest req) {
         RiskApproval approval = self().beginRiskApproval(companyId, orderId, ownerId);
+        if (approval.amountInCents() == 0) {
+            return self().completeRiskApproval(orderId, null, ownerId, req);
+        }
 
         PaymentIntentResult paymentIntent;
         try {
@@ -4144,7 +4183,10 @@ public class OrderServiceImpl implements OrderService {
         return new RiskApproval(amountInCents, order.getCurrency(), order.getUser().getId());
     }
 
-    /** T2 of {@link #approveRiskReview}: attach the intent, flip to RESERVED, and approve the review. */
+    /**
+     * T2 of {@link #approveRiskReview}: attach the intent, flip to RESERVED, and approve the review.
+     * Without an intent there is nothing to charge, so the order goes straight to PAID.
+     */
     @Transactional
     public OrderResponse completeRiskApproval(UUID orderId, PaymentIntentResult paymentIntent,
                                               UUID ownerId, RiskDecisionRequest req) {
@@ -4160,8 +4202,10 @@ public class OrderServiceImpl implements OrderService {
             throw new ConflictException("Review already decided (status=" + review.getStatus() + ")");
         }
 
-        order.setPaymentIntentId(paymentIntent.id());
-        order.setPaymentClientSecret(paymentIntent.clientSecret());
+        if (paymentIntent != null) {
+            order.setPaymentIntentId(paymentIntent.id());
+            order.setPaymentClientSecret(paymentIntent.clientSecret());
+        }
         order.setStatus(OrderStatus.RESERVED);
         // The buyer was not expecting to pay now, so give them longer than a normal checkout hold.
         order.setReservationExpiresAt(Instant.now().plus(Duration.ofHours(reviewApprovedHoldHours)));
@@ -4177,6 +4221,7 @@ public class OrderServiceImpl implements OrderService {
         }
         riskReviewRepository.save(review);
 
+        if (paymentIntent == null) markPaid(order);
         return toResponse(order);
     }
 

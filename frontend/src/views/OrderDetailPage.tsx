@@ -217,9 +217,10 @@ export default function OrderDetailPage({
               </motion.div>
             )}
 
-            {/* Shipping rate selection — only before payment on a delivery order */}
+            {/* Only orders placed without a rate, such as B2B quotes, still choose one here */}
             {order.fulfillmentMethod === "DELIVERY" &&
-              order.status === "RESERVED" && (
+              order.status === "RESERVED" &&
+              !order.shippingRateId && (
                 <motion.div variants={fadeInUp}>
                   <ShippingRatePanel order={order} />
                 </motion.div>

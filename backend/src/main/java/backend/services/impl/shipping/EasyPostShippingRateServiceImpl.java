@@ -90,7 +90,7 @@ public class EasyPostShippingRateServiceImpl implements ShippingRateService {
 
         List<ShippingRate> cached = readCache(cacheKey);
         if (cached != null) {
-            return cached;
+            return inCurrency(cached, request);
         }
 
         if (client == null) {
@@ -105,11 +105,20 @@ public class EasyPostShippingRateServiceImpl implements ShippingRateService {
                 return List.of(flatRate(request));
             }
             writeCache(cacheKey, rates);
-            return rates;
+            return inCurrency(rates, request);
         } catch (Exception e) {
             log.warn("EasyPost rate lookup failed; serving flat-rate fallback. cacheKey={}", cacheKey, e);
             return List.of(flatRate(request));
         }
+    }
+
+    /** Amounts are never converted, so a rate in another currency cannot be added to the order. */
+    private List<ShippingRate> inCurrency(List<ShippingRate> rates, ShippingRateRequest request) {
+        if (request.currency() == null || request.currency().isBlank()) return rates;
+        List<ShippingRate> matching = rates.stream()
+                .filter(rate -> request.currency().equalsIgnoreCase(rate.currency()))
+                .toList();
+        return matching.isEmpty() ? List.of(flatRate(request)) : matching;
     }
 
     /**

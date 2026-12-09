@@ -245,7 +245,8 @@ class OrderServiceImplTest {
                 fulfillmentEventPublisher,
                 mock(TrackingService.class),
                 orderRequestRepository,
-                mock(backend.services.intf.cart.CartService.class));
+                mock(backend.services.intf.cart.CartService.class),
+                mock(backend.services.intf.checkout.CheckoutShippingService.class));
 
         service.setOrderStatusHistoryRepository(mock(OrderStatusHistoryRepository.class));
         service.setEventPublisher(mock(org.springframework.context.ApplicationEventPublisher.class));
@@ -1436,14 +1437,14 @@ class OrderServiceImplTest {
         when(cacheService.tryLock(any(), any(), anyLong())).thenReturn(true);
     }
 
-    /** Stubs pricingEngine.quote() to return a zero-price result. */
+    /** Stubs pricingEngine.quote() to return a total of 10.00. */
     private void stubPricingSuccess() {
         when(pricingEngine.quote(any(CartContext.class), any())).thenReturn(
                 new PricingResult(List.of(), List.of(),
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                         null, BigDecimal.ZERO, BigDecimal.ZERO,
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, backend.models.enums.TaxSource.NONE,
-                        BigDecimal.ZERO,
+                        BigDecimal.TEN,
                         List.of()));
     }
 
