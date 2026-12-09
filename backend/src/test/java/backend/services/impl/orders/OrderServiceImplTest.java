@@ -244,7 +244,8 @@ class OrderServiceImplTest {
                 companyAccessService,
                 fulfillmentEventPublisher,
                 mock(TrackingService.class),
-                orderRequestRepository);
+                orderRequestRepository,
+                mock(backend.services.intf.cart.CartService.class));
 
         service.setOrderStatusHistoryRepository(mock(OrderStatusHistoryRepository.class));
         service.setEventPublisher(mock(org.springframework.context.ApplicationEventPublisher.class));
