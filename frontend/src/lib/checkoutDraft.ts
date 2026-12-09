@@ -1,4 +1,5 @@
 import type { CheckoutValues } from "../schemas/checkout";
+import type { AgreedTotals } from "../types/checkout";
 
 /**
  * The checkout form saved when the risk engine asks for email confirmation, so
@@ -8,6 +9,8 @@ import type { CheckoutValues } from "../schemas/checkout";
 export interface CheckoutDraft {
   currency: string;
   values: CheckoutValues;
+  /** The shipping and total the shopper agreed to before confirming by email. */
+  totals?: AgreedTotals;
   savedAt: number;
 }
 

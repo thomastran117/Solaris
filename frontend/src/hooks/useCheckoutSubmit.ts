@@ -4,6 +4,8 @@ import { useCallback, useRef, useState } from "react";
 import { ordersApi } from "../api/orders";
 import type { CreateOrderRequest, Order } from "../types/order";
 import {
+  apiErrorCode,
+  apiErrorDetails,
   apiErrorMessage,
   apiErrorStatus,
   isNetworkError,
@@ -13,15 +15,28 @@ export type SubmitOutcome =
   | { kind: "created"; order: Order }
   /** HTTP 428: the risk engine emailed a confirmation link (step-up). */
   | { kind: "stepUp" }
-  | { kind: "error"; message: string };
+  | {
+      kind: "error";
+      message: string;
+      /** Backend error code, e.g. QUOTE_CHANGED. */
+      code?: string;
+      /** QUOTE_CHANGED: what the order would cost now. */
+      totalCents?: number;
+    };
 
 const KEY_PREFIX = "shopwave.checkoutKey:";
+/** 409s that mean "nothing was ordered", unlike the one for a request still in flight. */
+const REFUSALS = new Set(["QUOTE_CHANGED", "SHIPPING_RATE_EXPIRED"]);
 const DEFAULT_RETRY_DELAYS_MS = [1_000, 3_000];
 
 /** Small, stable string hash (djb2) for keying the idempotency key per cart. */
 export function checkoutFingerprint(request: CreateOrderRequest): string {
-  // The step-up token changes between attempts but not the order itself.
-  const { riskVerificationToken: _ignored, ...order } = request;
+  // These change between attempts but not the order itself.
+  const {
+    riskVerificationToken: _token,
+    shippingQuoteId: _quote,
+    ...order
+  } = request;
   const text = JSON.stringify(order);
   let hash = 5381;
   for (let i = 0; i < text.length; i++) {
@@ -99,6 +114,7 @@ export function useCheckoutSubmit({
             return { kind: "created", order: res.data };
           } catch (error) {
             const status = apiErrorStatus(error);
+            const code = apiErrorCode(error);
             const canRetry = attempt < retryDelaysMs.length;
 
             if (isNetworkError(error)) {
@@ -114,7 +130,7 @@ export function useCheckoutSubmit({
               };
             }
 
-            if (status === 409 && outcomeUnknown) {
+            if (status === 409 && outcomeUnknown && !REFUSALS.has(code ?? "")) {
               // Our earlier attempt reached the server and is still processing.
               if (canRetry) {
                 await sleep(retryDelaysMs[attempt]);
@@ -129,12 +145,16 @@ export function useCheckoutSubmit({
 
             rotate();
             if (status === 428) return { kind: "stepUp" };
+            const totalCents = apiErrorDetails(error)?.totalCents;
             return {
               kind: "error",
               message: apiErrorMessage(
                 error,
                 "We couldn't place your order. Please try again."
               ),
+              code: code ?? undefined,
+              totalCents:
+                typeof totalCents === "number" ? totalCents : undefined,
             };
           }
         }

@@ -8,7 +8,12 @@ import type {
   PricingQuote,
   PricingQuoteItem,
 } from "../types/pricing";
-import { NEW_ADDRESS, type CheckoutValues } from "../schemas/checkout";
+import type { AgreedTotals, ShipTo } from "../types/checkout";
+import {
+  NEW_ADDRESS,
+  shippingAddressSchema,
+  type CheckoutValues,
+} from "../schemas/checkout";
 
 /** Every cart line, with the price the shopper last accepted so the quote can report a change. */
 export function toQuoteItems(lines: CartLine[]): PricingQuoteItem[] {
@@ -89,10 +94,12 @@ export function buildOrderRequest({
   currency,
   values,
   addresses,
+  totals,
   riskVerificationToken,
 }: {
   lines: CartLine[];
   currency: string;
+  totals: AgreedTotals;
   values: CheckoutValues;
   addresses: CustomerAddress[];
   riskVerificationToken?: string | null;
@@ -101,6 +108,7 @@ export function buildOrderRequest({
     items: lines.map(toOrderItem),
     currency,
     fulfillmentMethod: values.fulfillmentMethod,
+    ...totals,
   };
   const coupon = values.couponCode.trim();
   if (coupon) request.couponCode = coupon;
@@ -112,32 +120,47 @@ export function buildOrderRequest({
     return request;
   }
 
-  const saved =
-    values.addressId && values.addressId !== NEW_ADDRESS
-      ? addresses.find((a) => a.id === values.addressId)
-      : undefined;
-  const a = saved
-    ? {
-        recipientName: saved.recipientName,
-        street: saved.street,
-        street2: saved.street2 ?? "",
-        city: saved.city,
-        state: saved.state,
-        postalCode: saved.postalCode,
-        country: saved.country,
-        phoneNumber: saved.phoneNumber ?? "",
-      }
-    : values.address;
+  const address = chosenAddress(values, addresses);
+  request.shipRecipientName = address.recipientName.trim();
+  if (address.phoneNumber?.trim())
+    request.shipPhoneNumber = address.phoneNumber.trim();
+  return { ...request, ...toShipTo(address) };
+}
 
-  request.shipRecipientName = a.recipientName.trim();
-  request.shipStreet = a.street.trim();
-  if (a.street2.trim()) request.shipStreet2 = a.street2.trim();
-  request.shipCity = a.city.trim();
-  request.shipState = a.state.trim();
-  request.shipPostalCode = a.postalCode.trim();
-  request.shipCountry = a.country.trim().toUpperCase();
-  if (a.phoneNumber.trim()) request.shipPhoneNumber = a.phoneNumber.trim();
-  return request;
+type AddressChoice = Pick<CheckoutValues, "addressId" | "address">;
+
+/** The saved address the shopper picked, or the one they typed. */
+export function chosenAddress(
+  { addressId, address }: AddressChoice,
+  addresses: CustomerAddress[]
+) {
+  return (
+    (addressId !== NEW_ADDRESS && addresses.find((a) => a.id === addressId)) ||
+    address
+  );
+}
+
+function toShipTo(a: ReturnType<typeof chosenAddress>): ShipTo {
+  return {
+    shipStreet: a.street.trim(),
+    ...(a.street2?.trim() ? { shipStreet2: a.street2.trim() } : {}),
+    shipCity: a.city.trim(),
+    shipState: a.state.trim(),
+    shipPostalCode: a.postalCode.trim(),
+    shipCountry: a.country.trim().toUpperCase(),
+  };
+}
+
+/** Where to ship, or null while the address is incomplete. */
+export function completeShipTo(
+  choice: AddressChoice,
+  addresses: CustomerAddress[]
+): ShipTo | null {
+  const address = chosenAddress(choice, addresses);
+  const complete =
+    address !== choice.address ||
+    shippingAddressSchema.safeParse(address).success;
+  return complete ? toShipTo(address) : null;
 }
 
 /** Pickup is only offered when every line comes from the same store. */

@@ -135,7 +135,8 @@ class OrderControllerTest {
                                 "items", List.of(Map.of(
                                         "productId", TestIds.uuid(20),
                                         "quantity", 1
-                                ))
+                                )),
+                                "expectedTotalCents", 1000
                         ))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(ORDER_ID.toString()))
@@ -155,7 +156,8 @@ class OrderControllerTest {
                                 "items", List.of(Map.of(
                                         "productId", TestIds.uuid(20),
                                         "quantity", 1
-                                ))
+                                )),
+                                "expectedTotalCents", 1000
                         ))))
                 .andExpect(status().isTooManyRequests());
 
@@ -175,7 +177,8 @@ class OrderControllerTest {
                                 "items", List.of(Map.of(
                                         "productId", TestIds.uuid(20),
                                         "quantity", 1
-                                ))
+                                )),
+                                "expectedTotalCents", 1000
                         ))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PAID"));

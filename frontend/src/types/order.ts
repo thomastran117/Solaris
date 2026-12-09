@@ -146,6 +146,11 @@ export interface CreateOrderItem {
 export interface CreateOrderRequest {
   items: CreateOrderItem[];
   currency: string;
+  /** Total the shopper agreed to; the order is refused if it would cost anything else. */
+  expectedTotalCents: number;
+  /** Both required when something has to be delivered. */
+  shippingQuoteId?: string;
+  shippingRateId?: string;
   couponCode?: string;
   fulfillmentMethod: FulfillmentMethod;
   pickupLocationId?: string;

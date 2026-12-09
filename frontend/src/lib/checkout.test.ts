@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildOrderRequest, singleCompanyId, toQuoteItems } from "./checkout";
+import {
+  buildOrderRequest,
+  completeShipTo,
+  singleCompanyId,
+  toQuoteItems,
+} from "./checkout";
 import {
   CHECKOUT_DRAFT_TTL_MS,
   extractStepUpToken,
@@ -56,6 +61,7 @@ describe("buildOrderRequest", () => {
     const request = buildOrderRequest({
       lines,
       currency: "USD",
+      totals: { expectedTotalCents: 12900, shippingRateId: "r1" },
       addresses: [],
       values: {
         fulfillmentMethod: "DELIVERY",
@@ -67,6 +73,8 @@ describe("buildOrderRequest", () => {
       },
     });
     expect(request).toEqual({
+      expectedTotalCents: 12900,
+      shippingRateId: "r1",
       items: [
         { productId: "p1", variantId: "v1", quantity: 2 },
         {
@@ -105,6 +113,7 @@ describe("buildOrderRequest", () => {
     const delivery = buildOrderRequest({
       lines,
       currency: "USD",
+      totals: { expectedTotalCents: 12900, shippingRateId: "r1" },
       addresses: [saved],
       riskVerificationToken: "tok",
       values: {
@@ -117,6 +126,8 @@ describe("buildOrderRequest", () => {
       },
     });
     expect(delivery).toMatchObject({
+      expectedTotalCents: 12900,
+      shippingRateId: "r1",
       shipRecipientName: "Saved Name",
       shipPhoneNumber: "555",
       riskVerificationToken: "tok",
@@ -126,6 +137,7 @@ describe("buildOrderRequest", () => {
     const pickup = buildOrderRequest({
       lines,
       currency: "USD",
+      totals: { expectedTotalCents: 12900, shippingRateId: "r1" },
       addresses: [saved],
       values: {
         fulfillmentMethod: "PICKUP",
@@ -159,6 +171,22 @@ describe("buildOrderRequest", () => {
     ]);
     expect(singleCompanyId(lines)).toBeNull();
     expect(singleCompanyId([lines[0]])).toBe("c1");
+  });
+});
+
+describe("completeShipTo", () => {
+  it("waits for a complete address", () => {
+    const choice = { addressId: NEW_ADDRESS, address };
+    expect(completeShipTo(choice, [])).toEqual({
+      shipStreet: "1 Main St",
+      shipCity: "Springfield",
+      shipState: "IL",
+      shipPostalCode: "62701",
+      shipCountry: "US",
+    });
+    expect(
+      completeShipTo({ ...choice, address: { ...address, city: "" } }, [])
+    ).toBeNull();
   });
 });
 

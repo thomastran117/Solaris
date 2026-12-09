@@ -8,15 +8,23 @@ import { renderWithProviders, signedIn } from "../../test/renderWithProviders";
 import { saveCheckoutDraft } from "../../lib/checkoutDraft";
 import type { CustomerAddress } from "../../types/address";
 
-const { create, get, listAddresses, createAddress, quote, getCart } =
-  vi.hoisted(() => ({
-    getCart: vi.fn(),
-    create: vi.fn(),
-    get: vi.fn(),
-    listAddresses: vi.fn(),
-    createAddress: vi.fn(),
-    quote: vi.fn(),
-  }));
+const {
+  create,
+  get,
+  listAddresses,
+  createAddress,
+  quote,
+  getCart,
+  shippingRates,
+} = vi.hoisted(() => ({
+  shippingRates: vi.fn(),
+  getCart: vi.fn(),
+  create: vi.fn(),
+  get: vi.fn(),
+  listAddresses: vi.fn(),
+  createAddress: vi.fn(),
+  quote: vi.fn(),
+}));
 vi.mock("../../api/orders", () => ({
   ordersApi: {
     create,
@@ -28,6 +36,10 @@ vi.mock("../../api/orders", () => ({
 vi.mock("../../api/addresses", () => ({
   addressKeys: { all: ["addresses"] },
   addressesApi: { list: listAddresses, create: createAddress },
+}));
+vi.mock("../../api/checkout", async (original) => ({
+  ...(await original<typeof import("../../api/checkout")>()),
+  checkoutApi: { shippingRates },
 }));
 vi.mock("../../api/cart", async (original) => ({
   ...(await original<typeof import("../../api/cart")>()),
@@ -81,6 +93,33 @@ beforeEach(() => {
   get.mockReset();
   createAddress.mockReset().mockResolvedValue({ data: {} });
   listAddresses.mockReset().mockResolvedValue({ data: [] });
+  shippingRates.mockReset().mockResolvedValue({
+    data: {
+      shippingRequired: true,
+      shippingQuoteId: "sq1",
+      expiresAt: null,
+      rates: [
+        {
+          rateId: "fast",
+          carrier: "UPS",
+          serviceName: "Express",
+          serviceCode: "Express",
+          estimatedDays: 1,
+          totalCents: 2000,
+          currency: "USD",
+        },
+        {
+          rateId: "slow",
+          carrier: "USPS",
+          serviceName: "Ground",
+          serviceCode: "Ground",
+          estimatedDays: 5,
+          totalCents: 500,
+          currency: "USD",
+        },
+      ],
+    },
+  });
   quote.mockReset().mockResolvedValue({
     data: {
       subtotal: 199.99,
@@ -100,6 +139,14 @@ beforeEach(() => {
   window.localStorage.clear();
   setMockUrl("/checkout?currency=USD");
 });
+
+/** Continues once the shipping options and the final total have loaded. */
+async function continueToPayment(user: ReturnType<typeof userEvent.setup>) {
+  const button = screen.getByRole("button", { name: "Continue to payment" });
+  await screen.findByText("USPS · Ground", {}, { timeout: 3000 });
+  await waitFor(() => expect(button).toBeEnabled(), { timeout: 3000 });
+  await user.click(button);
+}
 
 async function fillAddress(user: ReturnType<typeof userEvent.setup>) {
   await user.type(await screen.findByLabelText("Full name"), "Sam Shopper");
@@ -141,9 +188,7 @@ describe("CheckoutPage", () => {
     await fillAddress(user);
     // The server removes the ordered lines itself.
     getCart.mockResolvedValue({ data: { items: [], skippedItems: 0 } });
-    await user.click(
-      screen.getByRole("button", { name: "Continue to payment" })
-    );
+    await continueToPayment(user);
 
     await waitFor(() =>
       expect(mockRouter.replace).toHaveBeenCalledWith("/checkout?order=o1")
@@ -156,10 +201,46 @@ describe("CheckoutPage", () => {
       items: [{ productId: "p1", variantId: null, quantity: 1 }],
       shipRecipientName: "Sam Shopper",
       shipCountry: "US",
+      // The cheapest rate is preselected, and the quoted total is what gets agreed to.
+      shippingQuoteId: "sq1",
+      shippingRateId: "slow",
+      expectedTotalCents: 19999,
+    });
+    expect(quote.mock.lastCall![0]).toMatchObject({
+      shippingAmount: 5,
+      destinationState: "IL",
     });
     expect(queryClient.getQueryData(["cart", null])).toEqual([]);
     // "Save this address" is on by default and runs after the order exists.
     await waitFor(() => expect(createAddress).toHaveBeenCalled());
+  });
+
+  it.each([
+    [
+      "QUOTE_CHANGED",
+      { totalCents: 21050 },
+      "Your total is now $210.50. Continue if that's right.",
+    ],
+    ["SHIPPING_RATE_EXPIRED", {}, /Shipping prices were out of date/],
+  ])("explains %s and fetches new prices", async (code, details, message) => {
+    create.mockRejectedValue(
+      Object.assign(new Error("409"), {
+        isAxiosError: true,
+        response: { status: 409, data: { error: { code, details } } },
+      })
+    );
+    const user = userEvent.setup();
+    renderCheckout();
+    await fillAddress(user);
+    await continueToPayment(user);
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(create).toHaveBeenCalledTimes(1);
+    const refreshed = code === "QUOTE_CHANGED" ? quote : shippingRates;
+    const before = code === "QUOTE_CHANGED" ? 2 : 1;
+    await waitFor(() =>
+      expect(refreshed.mock.calls.length).toBeGreaterThan(before)
+    );
   });
 
   it("asks for email confirmation on 428 and resubmits with the token", async () => {
@@ -181,9 +262,7 @@ describe("CheckoutPage", () => {
     const user = userEvent.setup();
     renderCheckout();
     await fillAddress(user);
-    await user.click(
-      screen.getByRole("button", { name: "Continue to payment" })
-    );
+    await continueToPayment(user);
 
     expect(
       await screen.findByText("Confirm your order by email")
@@ -254,7 +333,15 @@ describe("CheckoutPage", () => {
       );
       create.mockResolvedValue(created);
       // The first currency group is USD; the draft was for the CAD items.
-      saveCheckoutDraft({ currency: "CAD", values: draftValues });
+      saveCheckoutDraft({
+        currency: "CAD",
+        values: draftValues,
+        totals: {
+          expectedTotalCents: 5000,
+          shippingQuoteId: "sq0",
+          shippingRateId: "slow",
+        },
+      });
       setMockUrl("/checkout?stepUpToken=tok-777");
       renderCheckout([line, cadLine]);
 
@@ -269,6 +356,8 @@ describe("CheckoutPage", () => {
         currency: "CAD",
         items: [{ productId: "p2" }],
         riskVerificationToken: "tok-777",
+        expectedTotalCents: 5000,
+        shippingQuoteId: "sq0",
         shipRecipientName: "Sam Shopper",
         shipStreet: "1 Main St",
         shipCountry: "CA",

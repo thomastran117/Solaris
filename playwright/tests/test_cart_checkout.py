@@ -61,6 +61,9 @@ async def test_checkout_places_the_order_with_an_idempotency_key(context, base_u
     await page.get_by_label("City").fill("Springfield")
     await page.get_by_label("State / province").fill("IL")
     await page.get_by_label("Postal code").fill("62701")
+    # Shipping is priced before anything is reserved, and included in the total.
+    await expect(page.get_by_role("radio", name=re.compile("Standard Shipping"))).to_be_checked()
+    await expect(page.get_by_text("$209.98")).to_be_visible()
     await page.get_by_role("button", name="Continue to payment").click()
 
     await page.wait_for_url(re.compile(r"/checkout\?order="))
@@ -78,4 +81,7 @@ async def test_checkout_places_the_order_with_an_idempotency_key(context, base_u
     request = _logged("/api/orders")[-1]
     assert re.fullmatch(r"[0-9a-f-]{36}", request["idempotencyKey"] or "")
     assert request["body"]["shipCountry"] == "US"
+    assert request["body"]["shippingQuoteId"] == "ship-quote-1"
+    assert request["body"]["shippingRateId"] == "flat-rate"
+    assert request["body"]["expectedTotalCents"] == 20998
     assert request["body"]["items"] == [{"productId": PRODUCT_ID, "variantId": None, "quantity": 1}]

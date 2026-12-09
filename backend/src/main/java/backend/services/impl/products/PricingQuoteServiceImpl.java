@@ -20,6 +20,7 @@ import backend.models.enums.ProductStatus;
 import backend.models.enums.ProductType;
 import backend.models.enums.UserTier;
 import backend.repositories.BundleRepository;
+import backend.repositories.InventoryLocationRepository;
 import backend.repositories.ProductKitRepository;
 import backend.repositories.ProductRepository;
 import backend.repositories.ProductVariantRepository;
@@ -53,6 +54,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
     private final ProductVariantRepository variantRepository;
     private final BundleRepository bundleRepository;
     private final ProductKitRepository kitRepository;
+    private final InventoryLocationRepository locationRepository;
     private final UserRepository userRepository;
 
     public PricingQuoteServiceImpl(
@@ -61,12 +63,14 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
             ProductVariantRepository variantRepository,
             BundleRepository bundleRepository,
             ProductKitRepository kitRepository,
+            InventoryLocationRepository locationRepository,
             UserRepository userRepository) {
         this.pricingEngine = pricingEngine;
         this.productRepository = productRepository;
         this.variantRepository = variantRepository;
         this.bundleRepository = bundleRepository;
         this.kitRepository = kitRepository;
+        this.locationRepository = locationRepository;
         this.userRepository = userRepository;
     }
 
@@ -97,11 +101,15 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
 
         // Tax destination is optional in a preview. Only build one when a country is supplied;
         // otherwise the engine returns zero tax (taxSource=NONE) rather than an estimate.
-        TaxDestination destination = (request.getDestinationCountry() != null
-                && !request.getDestinationCountry().isBlank())
-                ? new TaxDestination(request.getDestinationCountry(), request.getDestinationState(),
-                        request.getDestinationPostalCode())
-                : null;
+        TaxDestination destination = null;
+        if (request.getPickupLocationId() != null) {
+            destination = locationRepository.findById(request.getPickupLocationId())
+                    .map(store -> new TaxDestination(store.getCountry(), store.getStateProvince(), store.getPostalCode()))
+                    .orElse(null);
+        } else if (request.getDestinationCountry() != null && !request.getDestinationCountry().isBlank()) {
+            destination = new TaxDestination(request.getDestinationCountry(), request.getDestinationState(),
+                    request.getDestinationPostalCode());
+        }
         CartContext ctx = new CartContext(
                 cartLines,
                 userId,
