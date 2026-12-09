@@ -490,10 +490,28 @@ public class OrderServiceImpl implements OrderService {
     @Transactional(readOnly = true)
     public PaymentStatusResponse paymentStatus(UUID orderId, String stripeStatus) {
         Order order = orderRepository.findById(orderId).orElseThrow();
-        PaymentStatusResponse.PaymentStatus status = switch (order.getStatus()) {
+        // Having been paid isn't having been refunded: a refund can still be queued, or failing.
+        boolean refundOwed = (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.FAILED)
+                && compensationRepository.existsByOrderIdAndTypeAndStatusNot(
+                        orderId, CompensationType.PAYMENT_REFUND, CompensationStatus.COMPLETED);
+        PaymentStatusResponse.PaymentStatus status = refundOwed
+                ? PaymentStatusResponse.PaymentStatus.REFUND_PENDING
+                : paymentStatusOf(order, stripeStatus);
+        PaymentStatusResponse.ReceiptStatus receipt = orderEmailRepository
+                .findByOrderIdAndType(orderId, OrderEmail.RECEIPT)
+                .map(email -> email.getSentAt() != null
+                        ? PaymentStatusResponse.ReceiptStatus.SENT : PaymentStatusResponse.ReceiptStatus.PENDING)
+                .orElse(PaymentStatusResponse.ReceiptStatus.NONE);
+        boolean held = order.getStatus() == OrderStatus.RESERVED || order.getStatus() == OrderStatus.UNDER_REVIEW;
+        return new PaymentStatusResponse(orderId, status, order.getStatus().name(), order.getTotalAmount(),
+                order.getCurrency(), held ? order.getReservationExpiresAt() : null, receipt);
+    }
+
+    private PaymentStatusResponse.PaymentStatus paymentStatusOf(Order order, String stripeStatus) {
+        return switch (order.getStatus()) {
             case RESERVED -> "processing".equals(stripeStatus) ? PaymentStatusResponse.PaymentStatus.PROCESSING
                     : "requires_payment_method".equals(stripeStatus)
-                            && failedPaymentAttemptRepository.existsByOrderId(orderId)
+                            && failedPaymentAttemptRepository.existsByOrderId(order.getId())
                     ? PaymentStatusResponse.PaymentStatus.FAILED_RETRYABLE
                     : PaymentStatusResponse.PaymentStatus.PENDING;
             case UNDER_REVIEW -> PaymentStatusResponse.PaymentStatus.UNDER_REVIEW;
@@ -504,14 +522,6 @@ public class OrderServiceImpl implements OrderService {
             case REFUNDED -> PaymentStatusResponse.PaymentStatus.REFUNDED;
             default -> PaymentStatusResponse.PaymentStatus.SUCCEEDED;
         };
-        PaymentStatusResponse.ReceiptStatus receipt = orderEmailRepository
-                .findByOrderIdAndType(orderId, OrderEmail.RECEIPT)
-                .map(email -> email.getSentAt() != null
-                        ? PaymentStatusResponse.ReceiptStatus.SENT : PaymentStatusResponse.ReceiptStatus.PENDING)
-                .orElse(PaymentStatusResponse.ReceiptStatus.NONE);
-        boolean held = order.getStatus() == OrderStatus.RESERVED || order.getStatus() == OrderStatus.UNDER_REVIEW;
-        return new PaymentStatusResponse(orderId, status, order.getStatus().name(), order.getTotalAmount(),
-                order.getCurrency(), held ? order.getReservationExpiresAt() : null, receipt);
     }
 
     @Override
