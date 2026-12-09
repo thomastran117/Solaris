@@ -2806,7 +2806,10 @@ class OrderServiceImplTest {
         order.setCurrency("USD");
         // Lines net to 20.00 but only 15.00 was actually collected (e.g. a $5 coupon). The vendor's
         // commissionable total must be scaled to 15.00 so payout is never based on more than charged.
-        order.setTotalAmount(new BigDecimal("15.00"));
+        // Shipping and tax were charged on top and must not hide that discount.
+        order.setTotalAmount(new BigDecimal("27.50"));
+        order.setShippingCostCents(1000L);
+        order.setTaxAmount(new BigDecimal("2.50"));
 
         OrderItem item = new OrderItem();
         item.setId(TestIds.uuid(10));
