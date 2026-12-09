@@ -128,6 +128,35 @@ export interface Order {
   updatedAt: string;
 }
 
+/** `POST /guest/orders`: the order, and the token that gives access to it. Shown once. */
+export interface GuestOrder {
+  order: Order;
+  accessToken: string;
+}
+
+/** `GET /orders/{id}/payment-status`. Decided by the server, never by the URL. */
+export type PaymentStatus =
+  | "PENDING"
+  | "PROCESSING"
+  | "SUCCEEDED"
+  | "FAILED_RETRYABLE"
+  | "EXPIRED"
+  | "FAILED"
+  | "CANCELLED"
+  | "REFUNDED"
+  | "UNDER_REVIEW";
+
+export interface PaymentStatusInfo {
+  orderId: string;
+  status: PaymentStatus;
+  orderStatus: OrderStatus;
+  totalAmount: number;
+  currency: string;
+  /** Until when the items are held for payment; null once settled. */
+  holdExpiresAt: string | null;
+  receipt: "NONE" | "PENDING" | "SENT";
+}
+
 /** `CreateOrderRequest` (POST /orders). Address fields are required for DELIVERY. */
 export interface CreateOrderItem {
   productId?: string;
