@@ -1,12 +1,14 @@
 package backend.controllers.impl.checkout;
 
-import backend.annotations.requireAuth.RequireAuth;
 import backend.dtos.requests.checkout.CheckoutShippingRequest;
 import backend.dtos.responses.checkout.CheckoutShippingResponse;
+import backend.http.ClientRequestContext;
 import backend.services.intf.RateLimitService;
 import backend.services.intf.checkout.CheckoutShippingService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,10 +34,13 @@ public class CheckoutController {
     }
 
     @PostMapping("/shipping-rates")
-    @RequireAuth
-    public ResponseEntity<CheckoutShippingResponse> shippingRates(@Valid @RequestBody CheckoutShippingRequest request) {
-        UUID userId = (UUID) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
-        rateLimitService.enforce("checkout:shipping-rates", userId.toString(),
+    public ResponseEntity<CheckoutShippingResponse> shippingRates(
+            @Valid @RequestBody CheckoutShippingRequest request, HttpServletRequest http) {
+        // Open to guests, who are told apart by their address.
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String buyer = auth != null && auth.getPrincipal() instanceof UUID userId
+                ? userId.toString() : "ip:" + ClientRequestContext.clientIp(http);
+        rateLimitService.enforce("checkout:shipping-rates", buyer,
                 SHIPPING_RATE_LIMIT, SHIPPING_RATE_WINDOW_SECONDS);
         return ResponseEntity.ok(checkoutShippingService.quote(request));
     }

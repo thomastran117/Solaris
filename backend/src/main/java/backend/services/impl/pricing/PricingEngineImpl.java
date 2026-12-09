@@ -299,7 +299,9 @@ public class PricingEngineImpl implements PricingEngine {
                 continue;
             }
 
-            if (rule.getMaxUsesPerUser() != null && ctx.userId() != null) {
+            // A limit per customer cannot be enforced for someone we don't know.
+            if (rule.getMaxUsesPerUser() != null && ctx.userId() == null) continue;
+            if (rule.getMaxUsesPerUser() != null) {
                 int used = promotionPerUserCountRepository.countByRuleIdAndUserId(rule.getId(), ctx.userId());
                 if (used >= rule.getMaxUsesPerUser()) {
                     warnings.add("Rule '" + rule.getName() + "' skipped: per-user limit reached");
@@ -387,6 +389,11 @@ public class PricingEngineImpl implements PricingEngine {
         }
         if (coupon.getMaxUses() != null && coupon.getUsedCount() >= coupon.getMaxUses()) {
             warnings.add("Coupon redemption limit reached");
+            return CouponOutcome.none();
+        }
+
+        if (coupon.getMaxUsesPerUser() != null && ctx.userId() == null) {
+            warnings.add("Sign in to use this coupon");
             return CouponOutcome.none();
         }
 

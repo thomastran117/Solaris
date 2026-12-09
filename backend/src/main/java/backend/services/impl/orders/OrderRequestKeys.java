@@ -26,6 +26,10 @@ final class OrderRequestKeys {
         return "user:" + userId;
     }
 
+    static String guestScope(String contactEmail) {
+        return "guest:" + TokenHashing.sha256(contactEmail);
+    }
+
     static String keyHash(String idempotencyKey) {
         return TokenHashing.sha256(idempotencyKey);
     }

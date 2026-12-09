@@ -19,6 +19,7 @@ For implemented capabilities, use the [domain guide](domain-guide.md).
 
 ## Payments and Global Commerce
 
+- Let a signed-in buyer claim a guest order, after confirming its contact email.
 - Evaluate multi-currency display, pricing, settlement, refund, and accounting boundaries.
 - Explore protection plans or warranties with a dedicated claim lifecycle.
 - Add digital-product delivery and license management where fulfillment and abuse controls are well defined.

@@ -187,6 +187,7 @@ Common stable codes include `VALIDATION_ERROR`, `MISSING_PARAM`, `INVALID_PARAM`
 | Orders                     | `/orders/*`                                         | Customer order lifecycle, rates, delivery, stream, tracking  |
 | Cart                       | `/cart/*`                                           | The signed-in buyer's own cart                               |
 | Checkout                   | `/checkout/shipping-rates`                          | Shipping prices for a cart, before ordering                  |
+| Guest orders               | `/guest/orders/*`                                   | Orders without an account, by access token                   |
 | Company fulfillment        | `/companies/{companyId}/orders/*`                   | Merchant actions, risk review, driver assignment             |
 | Vendor sub-orders          | `/vendors/{vendorId}/sub-orders/*`                  | Multi-vendor fulfillment and commissions                     |
 | Inventory                  | `/companies/{companyId}/inventory/*`                | Locations, stock, adjustments, transfers                     |

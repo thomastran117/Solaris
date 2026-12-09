@@ -85,6 +85,10 @@ Two further rules:
 
 Apply the membership check **before** loading the resource, so a non-member cannot tell existing ids (`404`) from foreign ones (`403`). Staff paths (`SecurityUtils.isStaff`) may see any resource. Their non-staff branch must still return `404` for other people's resources.
 
+## Guest Orders
+
+`/guest/orders/*` has no session. `GuestOrderService.requireGuest(orderId, token)` checks the `X-Order-Token` header against a stored hash and returns the guest user to act as; the normal services then check ownership. A wrong, expired, or foreign token gets the same `404` as a missing order. Never accept an email address as proof of ownership. See [ADR 0002](decisions/0002-guest-checkout-identity.md).
+
 ## Adding a Check
 
 1. **Platform-only endpoint:** add `@RequireAuth(roles = {...})` to the controller method. If a service also needs to decide based on the role, call `SecurityUtils` with the database `User`.
