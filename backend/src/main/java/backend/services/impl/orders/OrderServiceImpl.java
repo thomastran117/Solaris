@@ -4131,8 +4131,7 @@ public class OrderServiceImpl implements OrderService {
                 .distinct()
                 .toList();
 
-        UUID riskSubject = order.getContactEmail() != null
-                ? GuestUsers.riskSubject(order.getContactEmail()) : user.getId();
+        UUID riskSubject = riskSubject(order);
         RiskContext ctx = new RiskContext(
                 riskSubject,
                 order.notificationEmail(),
@@ -4191,6 +4190,15 @@ public class OrderServiceImpl implements OrderService {
             }
         }
         return saved;
+    }
+
+    /**
+     * Who the risk engine sees: the account, or for a guest an id derived from the contact email.
+     * A guest's users row is new with every order, so it would hide their history.
+     */
+    private static UUID riskSubject(Order order) {
+        return order.getContactEmail() != null
+                ? GuestUsers.riskSubject(order.getContactEmail()) : order.getUser().getId();
     }
 
     private RiskAssessment persistAssessment(RiskContext ctx, RiskAssessmentResult result, RiskMode mode) {
@@ -4505,13 +4513,12 @@ public class OrderServiceImpl implements OrderService {
 
     private void recordFailedPaymentAttempt(Order order, String paymentIntentId, String reason) {
         try {
-            String ip = null;
-            // riskAssessmentId is a loose FK still typed Long in Order entity — lookup skipped until entity migrates
-            // if (order.getRiskAssessmentId() != null) {
-            //     ip = riskAssessmentRepository.findById(order.getRiskAssessmentId()).map(RiskAssessment::getIp).orElse(null);
-            // }
+            // The address the order was placed from: a webhook carries no client address.
+            String ip = riskAssessmentRepository.findTopByOrderIdOrderByCreatedAtDesc(order.getId())
+                    .map(RiskAssessment::getIp)
+                    .orElse(null);
             FailedPaymentAttempt attempt = new FailedPaymentAttempt(
-                    order.getUser().getId(),
+                    riskSubject(order),
                     order.getId(),
                     ip,
                     paymentIntentId,
