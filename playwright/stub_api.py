@@ -346,6 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                 "cookie": self.headers.get("Cookie"), "authorization": self.headers.get("Authorization"),
                 "idempotencyKey": self.headers.get("Idempotency-Key"),
                 "requestedWith": self.headers.get("X-Requested-With"),
+                "forwardedFor": self.headers.get("X-Forwarded-For"),
                 "body": body,
             }) + "\n")
 
