@@ -107,9 +107,9 @@ public class OrderEmailRelay {
         email.setNextAttemptAt(now.plusSeconds(seconds));
         String message = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
         email.setLastError(message.length() > 500 ? message.substring(0, 500) : message);
-        if (attempts >= WARN_AFTER_ATTEMPTS) {
-            log.warn("[ORDER EMAIL] {} for order {} not sent after {} attempts: {}",
-                    email.getType(), email.getOrderId(), attempts, message);
+        if (attempts == 1 || attempts >= WARN_AFTER_ATTEMPTS) {
+            log.warn("[ORDER EMAIL] {} for order {} not sent ({} attempts), will retry",
+                    email.getType(), email.getOrderId(), attempts, error);
         }
     }
 }
