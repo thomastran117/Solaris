@@ -17,6 +17,9 @@ export interface PricingQuoteRequest {
   couponCode?: string;
   currency?: string;
   shippingAmount?: number;
+  /** Limited by the server to what fits this cart. */
+  loyaltyPointsToRedeem?: number;
+  useStoreCredit?: boolean;
   /** Pickup: tax is computed for the store instead of the destination. */
   pickupLocationId?: string;
   /** Without a destination the quote returns zero tax (taxSource NONE). */
@@ -61,11 +64,26 @@ export interface PricingQuote {
   taxSource: TaxSource;
   /** Premium member discount, already taken off `finalTotal`. */
   premiumDiscount?: number;
+  /** Null for guests. */
+  rewards?: QuoteRewards | null;
+  /** Amount to charge, after points and store credit. */
   finalTotal: number;
   currency: string;
   warnings: string[];
   /** One entry per quoted item, in request order. Advisory; order creation re-checks. */
   availability?: LineAvailability[];
+}
+
+/** What a signed-in shopper can take off the cart, and what the quote already takes off. */
+export interface QuoteRewards {
+  pointsBalance: number;
+  usablePoints: number;
+  usablePointsValue: number;
+  redeemedPoints: number;
+  pointsDiscount: number;
+  creditBalance: number;
+  creditUsable: boolean;
+  creditApplied: number;
 }
 
 export type UnavailableReason =

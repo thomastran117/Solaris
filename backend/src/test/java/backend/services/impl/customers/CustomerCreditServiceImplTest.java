@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -99,32 +100,68 @@ class CustomerCreditServiceImplTest {
     // ─── redeemCredit ─────────────────────────────────────────────────────────
 
     @Test
-    void redeemCredit_appendsNegativeEntry() {
-        User customer = makeUser(TestIds.uuid(1), UserRole.USER);
-        when(userRepository.getReferenceById(TestIds.uuid(1))).thenReturn(customer);
-        when(creditRepository.findAllByUserIdForUpdate(TestIds.uuid(1))).thenReturn(List.of());
-        when(creditRepository.sumBalanceByUserId(eq(TestIds.uuid(1)), any())).thenReturn(1000L);
-        when(creditRepository.save(any())).thenAnswer(inv -> {
-            CustomerCredit c = inv.getArgument(0);
-            c.setUser(customer);
-            return c;
-        });
+    void redeemCredit_spendsTheEarliestExpiryFirst_andInheritsIt() {
+        Instant soon = Instant.now().plusSeconds(3600);
+        CustomerCredit expiring = entry(11, 200, CreditEntryType.COMPENSATION_ISSUED, soon, null);
+        CustomerCredit lasting = entry(12, 1000, CreditEntryType.GIFT_CARD_CREDIT, null, null);
+        when(creditRepository.findActiveByUserId(eq(TestIds.uuid(1)), any())).thenReturn(List.of(expiring, lasting));
 
         service.redeemCredit(TestIds.uuid(1), TestIds.uuid(42), 300L);
 
-        ArgumentCaptor<CustomerCredit> captor = ArgumentCaptor.forClass(CustomerCredit.class);
-        verify(creditRepository).save(captor.capture());
-        assertEquals(-300L, captor.getValue().getAmountCents());
-        assertEquals(CreditEntryType.REDEEMED, captor.getValue().getType());
+        ArgumentCaptor<CustomerCredit> saved = ArgumentCaptor.forClass(CustomerCredit.class);
+        verify(creditRepository, times(2)).save(saved.capture());
+        CustomerCredit first = saved.getAllValues().get(0);
+        assertEquals(-200L, first.getAmountCents());
+        assertEquals(CreditEntryType.REDEEMED, first.getType());
+        assertEquals(expiring.getId(), first.getSourceCreditId());
+        assertEquals(soon, first.getExpiresAt());
+        assertEquals(-100L, saved.getAllValues().get(1).getAmountCents());
+        assertEquals(lasting.getId(), saved.getAllValues().get(1).getSourceCreditId());
+    }
+
+    /** 1000 issued, 600 of it spent, and 150 taken off by an adjustment: 250 left. */
+    @Test
+    void redeemCredit_countsWhatWasAlreadySpent() {
+        CustomerCredit issued = entry(11, 1000, CreditEntryType.COMPENSATION_ISSUED, null, null);
+        CustomerCredit spent = entry(12, -600, CreditEntryType.REDEEMED, null, issued.getId());
+        CustomerCredit adjustment = entry(13, -150, CreditEntryType.MANUAL_ADJUSTMENT, null, null);
+        when(creditRepository.findActiveByUserId(eq(TestIds.uuid(1)), any()))
+                .thenReturn(List.of(issued, spent, adjustment));
+
+        assertDoesNotThrow(() -> service.redeemCredit(TestIds.uuid(1), TestIds.uuid(42), 250L));
+        assertThrows(BadRequestException.class,
+                () -> service.redeemCredit(TestIds.uuid(1), TestIds.uuid(42), 251L));
     }
 
     @Test
-    void redeemCredit_throwsWhenInsufficientBalance() {
-        when(creditRepository.findAllByUserIdForUpdate(TestIds.uuid(1))).thenReturn(List.of());
-        when(creditRepository.sumBalanceByUserId(eq(TestIds.uuid(1)), any())).thenReturn(100L);
+    void refundOrderCredit_givesBackWhatIsLeft_lastingCreditFirst() {
+        Instant expired = Instant.now().minusSeconds(60);
+        User customer = makeUser(TestIds.uuid(1), UserRole.USER);
+        CustomerCredit fromExpired = entry(11, -200, CreditEntryType.REDEEMED, expired, TestIds.uuid(21));
+        CustomerCredit fromLasting = entry(12, -300, CreditEntryType.REDEEMED, null, TestIds.uuid(22));
+        fromExpired.setUser(customer);
+        fromLasting.setUser(customer);
+        when(creditRepository.findAllByRedeemedOnOrderId(TestIds.uuid(42))).thenReturn(List.of(fromExpired, fromLasting));
+        when(creditRepository.sumRefundedOnOrder(TestIds.uuid(42))).thenReturn(250L);
 
-        assertThrows(BadRequestException.class,
-                () -> service.redeemCredit(TestIds.uuid(1), TestIds.uuid(1), 500L));
+        service.refundOrderCredit(TestIds.uuid(42), 100L, java.time.Duration.ofDays(30));
+
+        ArgumentCaptor<CustomerCredit> saved = ArgumentCaptor.forClass(CustomerCredit.class);
+        verify(creditRepository, times(2)).save(saved.capture());
+        assertEquals(50L, saved.getAllValues().get(0).getAmountCents());
+        assertNull(saved.getAllValues().get(0).getExpiresAt());
+        assertEquals(50L, saved.getAllValues().get(1).getAmountCents());
+        assertTrue(saved.getAllValues().get(1).getExpiresAt().isAfter(Instant.now()), "usable again");
+    }
+
+    private static CustomerCredit entry(int id, long cents, CreditEntryType type, Instant expiresAt, UUID source) {
+        CustomerCredit entry = new CustomerCredit();
+        entry.setId(TestIds.uuid(id));
+        entry.setAmountCents(cents);
+        entry.setType(type);
+        entry.setExpiresAt(expiresAt);
+        entry.setSourceCreditId(source);
+        return entry;
     }
 
     @Test
@@ -254,23 +291,6 @@ class CustomerCreditServiceImplTest {
         CreditBalanceResponse balance = service.getBalance(TestIds.uuid(1));
 
         assertEquals("USD", balance.getCurrency());
-    }
-
-    // ─── redeemCredit (additional) ────────────────────────────────────────────
-
-    @Test
-    void redeemCredit_exactBalance_succeeds() {
-        User customer = makeUser(TestIds.uuid(1), UserRole.USER);
-        when(userRepository.getReferenceById(TestIds.uuid(1))).thenReturn(customer);
-        when(creditRepository.findAllByUserIdForUpdate(TestIds.uuid(1))).thenReturn(List.of());
-        when(creditRepository.sumBalanceByUserId(eq(TestIds.uuid(1)), any())).thenReturn(500L);
-        when(creditRepository.save(any())).thenAnswer(inv -> {
-            CustomerCredit c = inv.getArgument(0);
-            c.setUser(customer);
-            return c;
-        });
-
-        assertDoesNotThrow(() -> service.redeemCredit(TestIds.uuid(1), TestIds.uuid(1), 500L));
     }
 
     // ─── reverseCredit (additional) ───────────────────────────────────────────

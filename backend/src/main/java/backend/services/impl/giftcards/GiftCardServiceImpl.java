@@ -14,6 +14,7 @@ import backend.models.core.OrderItem;
 import backend.models.core.User;
 import backend.models.enums.CreditEntryType;
 import backend.models.enums.GiftCardStatus;
+import backend.models.enums.OrderStatus;
 import backend.models.enums.ProductType;
 import backend.repositories.CustomerCreditRepository;
 import backend.repositories.GiftCardRepository;
@@ -67,9 +68,15 @@ public class GiftCardServiceImpl implements GiftCardService {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void issueCardsForOrder(GiftCardIssueRequestedEvent event) {
-        Order order = orderRepository.findById(event.orderId()).orElse(null);
+        // Locked, so a cancellation either waits for these cards and voids them, or is seen here.
+        Order order = orderRepository.findFreshForUpdate(event.orderId()).orElse(null);
         if (order == null) {
             log.warn("[GIFT_CARD] Order {} not found during card issuance — skipping", event.orderId());
+            return;
+        }
+        if (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.FAILED
+                || order.getStatus() == OrderStatus.REFUNDED) {
+            log.warn("[GIFT_CARD] Order {} is {} — issuing no cards", event.orderId(), order.getStatus());
             return;
         }
 
@@ -212,6 +219,21 @@ public class GiftCardServiceImpl implements GiftCardService {
         card.setStatus(GiftCardStatus.VOID);
         giftCardRepository.save(card);
         log.info("[GIFT_CARD] Card {} voided", cardId);
+    }
+
+    @Override
+    @Transactional
+    public void voidForCancelledOrder(UUID orderId) {
+        List<GiftCard> cards = giftCardRepository.findAllByOrderIdWithLock(orderId).stream()
+                .filter(card -> card.getStatus() != GiftCardStatus.VOID)
+                .toList();
+        if (cards.stream().anyMatch(card -> card.getStatus() != GiftCardStatus.ACTIVE)) {
+            throw new ConflictException("This order can't be cancelled because its gift card has been used");
+        }
+        for (GiftCard card : cards) {
+            card.setStatus(GiftCardStatus.VOID);
+            giftCardRepository.save(card);
+        }
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────

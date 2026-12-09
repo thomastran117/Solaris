@@ -144,7 +144,8 @@ class ReturnServiceImplTest {
                 locationStockRepository, adjustmentRepository,
                 companyAccessService, returnLocationRepository, userRepository,
                 paymentService, riskEngine, riskAssessmentRepository,
-                riskProperties, activityEventPublisher, loyaltyService, auditLogger);
+                riskProperties, activityEventPublisher, loyaltyService, auditLogger,
+                org.mockito.Mockito.mock(backend.services.intf.customers.CustomerCreditService.class));
 
         // requestReturn now locks the order, and inspectReturn now locks the return. Make the
         // pessimistic-lock finders delegate to whatever the non-locking finders are stubbed to

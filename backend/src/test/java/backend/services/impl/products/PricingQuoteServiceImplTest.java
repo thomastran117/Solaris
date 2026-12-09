@@ -1,5 +1,6 @@
 package backend.services.impl.products;
 
+import backend.services.intf.promotions.LoyaltyService;
 import org.mockito.ArgumentCaptor;
 import backend.services.pricing.CartContext;
 import backend.repositories.InventoryLocationRepository;
@@ -64,6 +65,8 @@ class PricingQuoteServiceImplTest {
     private ProductKitRepository    kitRepository;
     private UserRepository          userRepository;
 
+    private final LoyaltyService loyaltyService = mock(LoyaltyService.class);
+
     private PricingQuoteServiceImpl service;
 
     @BeforeEach
@@ -75,9 +78,12 @@ class PricingQuoteServiceImplTest {
         kitRepository     = mock(ProductKitRepository.class);
         userRepository    = mock(UserRepository.class);
 
+        when(loyaltyService.getRedeemablePoints(any(), any(), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(backend.services.pricing.RedeemablePoints.NONE);
         service = new PricingQuoteServiceImpl(
                 pricingEngine, productRepository, variantRepository,
-                bundleRepository, kitRepository, mock(InventoryLocationRepository.class), userRepository);
+                bundleRepository, kitRepository, mock(InventoryLocationRepository.class),
+                loyaltyService, mock(backend.services.intf.customers.CustomerCreditService.class), userRepository);
     }
 
     @Test

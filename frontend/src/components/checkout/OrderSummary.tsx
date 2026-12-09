@@ -25,7 +25,13 @@ export interface QuoteOptions {
   pickupLocationId?: string;
   /** Price of the chosen shipping rate. */
   shippingAmount?: number;
+  /** Use as many loyalty points as fit. */
+  usePoints?: boolean;
+  useStoreCredit?: boolean;
 }
+
+/** The server limits the points to what fits, so asking for this many means "all of them". */
+const ALL_POINTS = 2_147_483_647;
 
 /**
  * Server-priced preview of the lines (POST /pricing/quote): promotions, coupon
@@ -34,7 +40,14 @@ export interface QuoteOptions {
 export function useCartQuote(
   lines: CartLine[],
   currency: string,
-  { couponCode, shipTo, pickupLocationId, shippingAmount }: QuoteOptions = {}
+  {
+    couponCode,
+    shipTo,
+    pickupLocationId,
+    shippingAmount,
+    usePoints = false,
+    useStoreCredit = false,
+  }: QuoteOptions = {}
 ) {
   const items = toQuoteItems(lines);
   const coupon = couponCode?.trim() || undefined;
@@ -47,6 +60,8 @@ export function useCartQuote(
       shipTo ?? null,
       pickupLocationId ?? null,
       shippingAmount ?? null,
+      usePoints,
+      useStoreCredit,
     ],
     queryFn: () =>
       pricingApi
@@ -55,6 +70,8 @@ export function useCartQuote(
           currency,
           couponCode: coupon,
           shippingAmount,
+          loyaltyPointsToRedeem: usePoints ? ALL_POINTS : undefined,
+          useStoreCredit: useStoreCredit || undefined,
           pickupLocationId: pickupLocationId || undefined,
           destinationCountry: shipTo?.shipCountry,
           // The quote accepts 2-letter codes only; omit full names rather than guess.
@@ -242,6 +259,20 @@ export function OrderSummary({
               <Row
                 label={final ? "Tax" : "Estimated tax"}
                 value={money(q.taxAmount)}
+                muted
+              />
+            )}
+            {!!q?.rewards?.pointsDiscount && (
+              <Row
+                label={`Points (${q.rewards.redeemedPoints.toLocaleString()})`}
+                value={`−${money(q.rewards.pointsDiscount)}`}
+                muted
+              />
+            )}
+            {!!q?.rewards?.creditApplied && (
+              <Row
+                label="Store credit"
+                value={`−${money(q.rewards.creditApplied)}`}
                 muted
               />
             )}

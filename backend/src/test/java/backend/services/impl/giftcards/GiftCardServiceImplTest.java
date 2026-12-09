@@ -71,7 +71,7 @@ class GiftCardServiceImplTest {
         OrderItem item = makeGiftCardItem(ITEM_ID, 5000L);
         order.getItems().add(item);
 
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
         when(giftCardRepository.findByPurchasedOnOrderItemId(ITEM_ID)).thenReturn(Optional.empty());
         when(giftCardRepository.findByCode(anyString())).thenReturn(Optional.empty());
         when(giftCardRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -95,7 +95,7 @@ class GiftCardServiceImplTest {
         OrderItem standardItem = makeStandardItem(TestIds.uuid(10), 2000L);
         order.getItems().add(standardItem);
 
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
 
         service.issueCardsForOrder(new GiftCardIssueRequestedEvent(ORDER_ID));
 
@@ -108,7 +108,7 @@ class GiftCardServiceImplTest {
         OrderItem item = makeGiftCardItem(ITEM_ID, 5000L); // quantity 1
         order.getItems().add(item);
 
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
         when(giftCardRepository.countByPurchasedOnOrderItemId(ITEM_ID)).thenReturn(1L); // all already issued
 
         service.issueCardsForOrder(new GiftCardIssueRequestedEvent(ORDER_ID));
@@ -123,7 +123,7 @@ class GiftCardServiceImplTest {
         item.setQuantity(3); // buying three $25 gift cards
         order.getItems().add(item);
 
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
         when(giftCardRepository.countByPurchasedOnOrderItemId(ITEM_ID)).thenReturn(0L);
         when(giftCardRepository.findByCode(anyString())).thenReturn(Optional.empty());
         when(giftCardRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -145,7 +145,7 @@ class GiftCardServiceImplTest {
         item.setQuantity(3);
         order.getItems().add(item);
 
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
         when(giftCardRepository.countByPurchasedOnOrderItemId(ITEM_ID)).thenReturn(2L); // 2 already issued
         when(giftCardRepository.findByCode(anyString())).thenReturn(Optional.empty());
         when(giftCardRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -159,7 +159,7 @@ class GiftCardServiceImplTest {
 
     @Test
     void issueCards_orderNotFound_silentlyIgnores() {
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.empty());
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.empty());
 
         assertDoesNotThrow(() ->
                 service.issueCardsForOrder(new GiftCardIssueRequestedEvent(ORDER_ID)));
@@ -172,7 +172,7 @@ class GiftCardServiceImplTest {
         order.getItems().add(makeStandardItem(TestIds.uuid(10), 1000L));
         order.getItems().add(makeGiftCardItem(ITEM_ID, 5000L));
 
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
         when(giftCardRepository.findByPurchasedOnOrderItemId(ITEM_ID)).thenReturn(Optional.empty());
         when(giftCardRepository.findByCode(anyString())).thenReturn(Optional.empty());
         when(giftCardRepository.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -188,7 +188,7 @@ class GiftCardServiceImplTest {
         OrderItem item = makeGiftCardItem(ITEM_ID, 5000L);
         order.getItems().add(item);
 
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
         when(giftCardRepository.countByPurchasedOnOrderItemId(ITEM_ID)).thenReturn(0L);
         when(giftCardRepository.findByCode(anyString())).thenReturn(Optional.empty());
         // The per-unit unique index rejects this unit — a concurrent handler already issued it.

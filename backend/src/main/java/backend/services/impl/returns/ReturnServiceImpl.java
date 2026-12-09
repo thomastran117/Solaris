@@ -1,5 +1,9 @@
 package backend.services.impl.returns;
 
+import java.time.Duration;
+import backend.utils.MoneyUtil;
+import backend.services.intf.customers.CustomerCreditService;
+import backend.models.enums.ProductType;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -105,6 +109,7 @@ public class ReturnServiceImpl implements ReturnService {
     private final ActivityEventPublisher activityEventPublisher;
     private final LoyaltyService loyaltyService;
     private final AuthAuditLogger auditLogger;
+    private final CustomerCreditService creditService;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
     public ReturnServiceImpl(
@@ -125,7 +130,8 @@ public class ReturnServiceImpl implements ReturnService {
             RiskProperties riskProperties,
             ActivityEventPublisher activityEventPublisher,
             LoyaltyService loyaltyService,
-            AuthAuditLogger auditLogger) {
+            AuthAuditLogger auditLogger,
+            CustomerCreditService creditService) {
         this.returnRepository = returnRepository;
         this.returnItemRepository = returnItemRepository;
         this.orderRepository = orderRepository;
@@ -144,6 +150,7 @@ public class ReturnServiceImpl implements ReturnService {
         this.activityEventPublisher = activityEventPublisher;
         this.loyaltyService = loyaltyService;
         this.auditLogger = auditLogger;
+        this.creditService = creditService;
     }
 
     /**
@@ -594,7 +601,8 @@ public class ReturnServiceImpl implements ReturnService {
                 }
                 ret.setRefundedAmountCents(0L);
                 ret.setRefundFailureReason("Stripe webhook reported failure for refund " + stripeRefundId);
-                recordReturnCompensation(order, ret);
+                // A new key: Stripe would answer the old one with the refund that failed.
+                recordReturnCompensation(order, ret, provisional, "retry-" + ret.getId());
                 Order fresh = orderRepository.findById(order.getId()).orElse(order);
                 computeOrderStatusAfterReturn(fresh);
                 returnRepository.save(ret);
@@ -638,6 +646,9 @@ public class ReturnServiceImpl implements ReturnService {
                         "Return requests must be split by merchant. Submit separate returns for each company.");
             }
 
+            if (orderItem.getProduct() != null && orderItem.getProduct().getProductType() == ProductType.GIFT_CARD) {
+                throw new BadRequestException("Gift cards can't be returned");
+            }
             if (orderItem.getFulfillmentStatus() != FulfillmentStatus.DELIVERED
                     && orderItem.getFulfillmentStatus() != FulfillmentStatus.SHIPPED) {
                 throw new BadRequestException("Order item " + ir.orderItemId()
@@ -730,11 +741,16 @@ public class ReturnServiceImpl implements ReturnService {
      */
     private void issueRefundAtApproval(Return ret, Long refundAmountOverrideCents) {
         Order order = ret.getOrder();
-        long refundAmountCents = resolveRefundAmount(ret, refundAmountOverrideCents);
+        RefundSplit split = splitRefund(order, resolveRefundAmount(ret, refundAmountOverrideCents));
+        long refundAmountCents = split.cardCents();
+        String refundKey = nextRefundKey(order);
+        if (split.creditCents() > 0) {
+            creditService.refundOrderCredit(order.getId(), split.creditCents(), REFUNDED_CREDIT_VALIDITY);
+        }
 
         if (refundAmountCents > 0 && order.getPaymentIntentId() != null) {
             try {
-                PaymentService.RefundResult result = paymentService.refundPayment(order.getPaymentIntentId(), refundAmountCents);
+                PaymentService.RefundResult result = refund(order, refundAmountCents, refundKey);
                 ret.setStripeRefundId(result.id());
                 ret.setRefundedAmountCents(result.amountInCents());
                 ret.setRefundStatus(RefundStatus.PENDING);  // Stripe confirms async via webhook
@@ -745,7 +761,7 @@ public class ReturnServiceImpl implements ReturnService {
                 ret.setRefundedAmountCents(refundAmountCents);
                 ret.setRefundStatus(RefundStatus.FAILED);
                 ret.setRefundFailureReason(e.getMessage());
-                recordReturnCompensation(order, ret);
+                recordReturnCompensation(order, ret, refundAmountCents, refundKey);
                 ret.setStatus(ReturnStatus.FAILED);
                 ret.setCompletedAt(Instant.now());
             }
@@ -764,11 +780,16 @@ public class ReturnServiceImpl implements ReturnService {
      */
     private void issueRefundAndFinalize(Return ret, Long refundAmountOverrideCents) {
         Order order = ret.getOrder();
-        long refundAmountCents = resolveRefundAmount(ret, refundAmountOverrideCents);
+        RefundSplit split = splitRefund(order, resolveRefundAmount(ret, refundAmountOverrideCents));
+        long refundAmountCents = split.cardCents();
+        String refundKey = nextRefundKey(order);
+        if (split.creditCents() > 0) {
+            creditService.refundOrderCredit(order.getId(), split.creditCents(), REFUNDED_CREDIT_VALIDITY);
+        }
 
         if (refundAmountCents > 0 && order.getPaymentIntentId() != null) {
             try {
-                PaymentService.RefundResult result = paymentService.refundPayment(order.getPaymentIntentId(), refundAmountCents);
+                PaymentService.RefundResult result = refund(order, refundAmountCents, refundKey);
                 ret.setStripeRefundId(result.id());
                 ret.setRefundedAmountCents(result.amountInCents());
                 ret.setRefundStatus(RefundStatus.PENDING);  // Stripe confirms async via webhook
@@ -778,7 +799,7 @@ public class ReturnServiceImpl implements ReturnService {
                 ret.setRefundedAmountCents(refundAmountCents);
                 ret.setRefundStatus(RefundStatus.FAILED);
                 ret.setRefundFailureReason(e.getMessage());
-                recordReturnCompensation(order, ret);
+                recordReturnCompensation(order, ret, refundAmountCents, refundKey);
                 ret.setStatus(ReturnStatus.FAILED);
                 ret.setCompletedAt(Instant.now());
                 computeOrderStatusAfterReturn(order);
@@ -794,6 +815,46 @@ public class ReturnServiceImpl implements ReturnService {
         computeOrderStatusAfterReturn(order);
     }
 
+    /** Keeps refunded credit usable when the credit it was paid with has expired, or soon will. */
+    private static final Duration REFUNDED_CREDIT_VALIDITY = Duration.ofDays(30);
+
+    private record RefundSplit(long cardCents, long creditCents) {}
+
+    /** Gives a refund back the way the order was paid: in proportion to the card and store credit. */
+    private RefundSplit splitRefund(Order order, long amountCents) {
+        long credit = order.getCreditAppliedCents();
+        if (credit == 0) return new RefundSplit(amountCents, 0L);
+        long card = orderTotalCents(order);
+        long cardLeft = Math.max(0L, card - order.getRefundedAmountCents());
+        long creditLeft = Math.max(0L, credit - creditService.getRefundedCents(order.getId()));
+        long cardPart = BigDecimal.valueOf(amountCents).multiply(BigDecimal.valueOf(card))
+                .divide(BigDecimal.valueOf(card + credit), 0, java.math.RoundingMode.HALF_UP).longValue();
+        cardPart = Math.min(Math.max(cardPart, amountCents - creditLeft), Math.min(amountCents, cardLeft));
+        return new RefundSplit(cardPart, Math.min(amountCents - cardPart, creditLeft));
+    }
+
+    /** Card and store credit together, minus what has been given back. */
+    private long refundableCents(Order order) {
+        long left = Math.max(0L, orderTotalCents(order) - order.getRefundedAmountCents());
+        return order.getCreditAppliedCents() == 0 ? left
+                : left + Math.max(0L, order.getCreditAppliedCents() - creditService.getRefundedCents(order.getId()));
+    }
+
+    /**
+     * Numbers the refunds of an order, so two of the same amount are not one to Stripe. An attempt
+     * that was rolled back gets the same number again and cannot pay twice.
+     */
+    private String nextRefundKey(Order order) {
+        long previous = returnRepository.countByOrderIdAndRefundedAmountCentsIsNotNull(order.getId());
+        return previous == 0 ? null : "return-" + previous;
+    }
+
+    private PaymentService.RefundResult refund(Order order, long amountCents, String refundKey) {
+        return refundKey == null
+                ? paymentService.refundPayment(order.getPaymentIntentId(), amountCents)
+                : paymentService.refundPayment(order.getPaymentIntentId(), amountCents, refundKey);
+    }
+
     /**
      * Resolves the final refund amount in cents.
      * - Override non-null → use directly (0 = waive).
@@ -805,9 +866,7 @@ public class ReturnServiceImpl implements ReturnService {
                 throw new BadRequestException("Refund override amount cannot be negative");
             }
             Order order = ret.getOrder();
-            long orderTotal = orderTotalCents(order);
-            long alreadyRefunded = java.util.Objects.requireNonNullElse(order.getRefundedAmountCents(), 0L);
-            long maxRefundable = Math.max(0L, orderTotal - alreadyRefunded);
+            long maxRefundable = refundableCents(order);
             if (refundAmountOverrideCents > maxRefundable) {
                 throw new BadRequestException(
                         "Refund override (" + refundAmountOverrideCents + " cents) exceeds the remaining refundable amount ("
@@ -831,7 +890,8 @@ public class ReturnServiceImpl implements ReturnService {
                         oi.getUnitPrice().multiply(BigDecimal.valueOf(oi.getQuantity())));
             }
         }
-        BigDecimal collected = order.getTotalAmount() != null ? order.getTotalAmount() : orderLineSum;
+        BigDecimal collected = order.getTotalAmount() != null
+                ? order.getTotalAmount().add(MoneyUtil.fromCents(order.getCreditAppliedCents())) : orderLineSum;
         BigDecimal scale = (orderLineSum.signum() > 0 && collected.compareTo(orderLineSum) < 0)
                 ? collected.divide(orderLineSum, 10, java.math.RoundingMode.HALF_UP)
                 : BigDecimal.ONE;
@@ -846,9 +906,7 @@ public class ReturnServiceImpl implements ReturnService {
 
         // Final safety net: never exceed the order's remaining refundable balance (also guards
         // cumulative drift across multiple partial returns) — the same ceiling the override path uses.
-        long alreadyRefunded = java.util.Objects.requireNonNullElse(order.getRefundedAmountCents(), 0L);
-        long maxRefundable = Math.max(0L, orderTotalCents(order) - alreadyRefunded);
-        return Math.min(computed, maxRefundable);
+        return Math.min(computed, refundableCents(order));
     }
 
     /**
@@ -940,10 +998,7 @@ public class ReturnServiceImpl implements ReturnService {
                 .allMatch(i -> i.getFulfillmentStatus() == FulfillmentStatus.RETURNED
                         || i.getFulfillmentStatus() == FulfillmentStatus.CANCELLED);
 
-        long orderTotalCents = order.getTotalAmount()
-                .multiply(BigDecimal.valueOf(100)).setScale(0, java.math.RoundingMode.HALF_UP).longValue();
-
-        boolean fullyRefunded = order.getRefundedAmountCents() >= orderTotalCents;
+        boolean fullyRefunded = refundableCents(order) == 0;
 
         if (allReturned && fullyRefunded) {
             order.setStatus(OrderStatus.REFUNDED);
@@ -958,13 +1013,14 @@ public class ReturnServiceImpl implements ReturnService {
      * OrderCompensationScheduler can retry it. Uses a structured detail format so
      * retryCompensation() can extract the partial amount and avoid over-refunding.
      */
-    private void recordReturnCompensation(Order order, Return ret) {
+    private void recordReturnCompensation(Order order, Return ret, long refundCents, String refundKey) {
         OrderCompensation comp = new OrderCompensation();
         comp.setOrder(order);
         comp.setType(CompensationType.PAYMENT_REFUND);
         comp.setStatus(CompensationStatus.FAILED);
         comp.setDetail("REFUND_PARTIAL:" + order.getPaymentIntentId()
-                + ":CENTS:" + (ret.getRefundedAmountCents() != null ? ret.getRefundedAmountCents() : 0L));
+                + ":CENTS:" + refundCents);
+        comp.setRefundKey(refundKey);
         comp.setErrorMessage(ret.getRefundFailureReason());
         comp.setAttempts(1);
         compensationRepository.save(comp);

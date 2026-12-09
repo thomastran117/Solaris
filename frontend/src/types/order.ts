@@ -151,6 +151,9 @@ export interface CreateOrderRequest {
   /** Both required when something has to be delivered. */
   shippingQuoteId?: string;
   shippingRateId?: string;
+  loyaltyPointsToRedeem?: number;
+  /** Pay with as much store credit as possible. */
+  useStoreCredit?: boolean;
   couponCode?: string;
   fulfillmentMethod: FulfillmentMethod;
   pickupLocationId?: string;

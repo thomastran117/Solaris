@@ -1,5 +1,6 @@
 package backend.services.intf.customers;
 
+import java.time.Duration;
 import java.util.UUID;
 import backend.dtos.requests.credit.IssueCreditRequest;
 import backend.dtos.responses.credit.CreditBalanceResponse;
@@ -23,16 +24,27 @@ public interface CustomerCreditService {
     /** Returns the customer's current balance and full ledger history. */
     CreditBalanceResponse getBalance(UUID userId);
 
+    /** What the customer can spend now, in USD cents. Never negative. */
+    long getSpendableCents(UUID userId);
+
     /**
-     * Redeems credit against an order. Creates a negative REDEEMED entry.
-     * Throws if the customer's balance is insufficient.
+     * Spends credit on an order, earliest expiry first.
      *
-     * @param userId      the customer redeeming credit
-     * @param orderId     the order the credit is applied to
-     * @param amountCents amount to redeem in cents
-     * @return the new ledger entry
+     * @throws backend.exceptions.http.BadRequestException when the balance is too low
      */
-    CreditEntryResponse redeemCredit(UUID userId, UUID orderId, long amountCents);
+    void redeemCredit(UUID userId, UUID orderId, long amountCents);
+
+    /** Credit already given back for an order. */
+    long getRefundedCents(UUID orderId);
+
+    /**
+     * Gives back credit that was spent on an order, with the expiry it had. Never gives back more
+     * than is left, so repeating a full refund does nothing.
+     *
+     * @param amountCents     null gives back everything that is left
+     * @param minimumValidity extends an expiry that is closer than this; zero to leave it alone
+     */
+    void refundOrderCredit(UUID orderId, Long amountCents, Duration minimumValidity);
 
     /**
      * Reverses a credit entry by appending an offsetting REVERSED entry.

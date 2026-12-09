@@ -129,7 +129,12 @@ Prices come from the server, and the quote and the order share one calculation (
 1. Promotion rules discount the lines of the company that owns the rule.
 2. A coupon discounts only the lines its company sells, plus products listed on its marketplace when that company operates one. The coupon's minimum counts those lines only.
 3. Shipping and tax are added.
-4. Loyalty points come off the total. Premium members then get 5% off what is left of the goods, not counting tax and shipping.
+4. Loyalty points come off the total, up to the value of the goods their program covers: its company's own, and those listed on its marketplace. Premium members then get 5% off what is left of the goods, not counting tax, shipping, and gift cards.
+5. Store credit pays for as much as possible (USD only). The card is charged nothing, or at least Stripe's minimum. `orders.total_amount` is the card charge and `credit_applied_cents` the rest.
+
+Gift cards cannot be bought with points or store credit, and cannot be returned. Cancelling their order voids the cards, and is refused once one has been used.
+
+Points and credit are taken when the order is reserved and given back once if it fails, expires, or is cancelled. Each redemption records the credit it spent, earliest expiry first, and expires with it. Refunds go back to the card and to store credit in proportion to how the order was paid. Credit returned by a refund stays valid for at least 30 days; a cancelled order keeps the old expiry.
 
 Prices are never converted. Every item in an order must be priced in the order's currency, and only currencies with two decimals are accepted.
 
