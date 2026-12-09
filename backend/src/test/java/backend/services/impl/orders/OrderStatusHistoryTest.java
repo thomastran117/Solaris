@@ -100,7 +100,9 @@ class OrderStatusHistoryTest {
                 mock(TrackingService.class),
                 mock(backend.repositories.OrderRequestRepository.class),
                 mock(backend.services.intf.cart.CartService.class),
-                mock(backend.services.intf.checkout.CheckoutShippingService.class));
+                mock(backend.services.intf.checkout.CheckoutShippingService.class),
+                mock(backend.services.intf.customers.CustomerCreditService.class),
+                mock(backend.services.intf.giftcards.GiftCardService.class));
 
         service.setOrderStatusHistoryRepository(historyRepository);
     }

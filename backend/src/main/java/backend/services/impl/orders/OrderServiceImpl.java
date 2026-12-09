@@ -86,6 +86,8 @@ import backend.repositories.SubOrderRepository;
 import backend.services.impl.shipping.ParcelRequests;
 import backend.services.intf.cart.CartService;
 import backend.services.intf.checkout.CheckoutShippingService;
+import backend.services.intf.customers.CustomerCreditService;
+import backend.services.intf.giftcards.GiftCardService;
 import backend.services.intf.pricing.CommissionEngine;
 import backend.services.intf.promotions.LoyaltyService;
 import backend.repositories.CouponPerUserCountRepository;
@@ -252,6 +254,8 @@ public class OrderServiceImpl implements OrderService {
     private final OrderRequestRepository orderRequestRepository;
     private final CartService cartService;
     private final CheckoutShippingService checkoutShippingService;
+    private final CustomerCreditService creditService;
+    private final GiftCardService giftCardService;
     private backend.kafka.producers.NotificationEventPublisher notificationEventPublisher;
     private OutboundWebhookEventPublisher outboundWebhookEventPublisher;
     private backend.services.intf.marketing.WorkflowEnrollmentService workflowEnrollmentService;
@@ -305,7 +309,9 @@ public class OrderServiceImpl implements OrderService {
             TrackingService trackingService,
             OrderRequestRepository orderRequestRepository,
             CartService cartService,
-            CheckoutShippingService checkoutShippingService) {
+            CheckoutShippingService checkoutShippingService,
+            CustomerCreditService creditService,
+            GiftCardService giftCardService) {
         this.orderRepository = orderRepository;
         this.compensationRepository = compensationRepository;
         this.productRepository = productRepository;
@@ -350,6 +356,8 @@ public class OrderServiceImpl implements OrderService {
         this.orderRequestRepository = orderRequestRepository;
         this.cartService = cartService;
         this.checkoutShippingService = checkoutShippingService;
+        this.creditService = creditService;
+        this.giftCardService = giftCardService;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -1228,6 +1236,18 @@ public class OrderServiceImpl implements OrderService {
             // The actual atomic deduction is deferred until after the order entity is saved (orderId needed).
             int loyaltyPointsToRedeem = request.getLoyaltyPointsToRedeem() != null
                     ? request.getLoyaltyPointsToRedeem() : 0;
+            BigDecimal giftCards = pricing.lines().stream()
+                    .filter(lb -> isGiftCard(itemsInLineOrder.get(lb.index())))
+                    .map(LineBreakdown::effectiveLineTotal)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            boolean useStoreCredit = Boolean.TRUE.equals(request.getUseStoreCredit());
+            // Otherwise expiring credit, or one seller's points, could be turned into lasting money.
+            if ((loyaltyPointsToRedeem > 0 || useStoreCredit) && orderItems.stream().anyMatch(OrderServiceImpl::isGiftCard)) {
+                throw new BadRequestException("Points and store credit can't be used to buy gift cards");
+            }
+            if (useStoreCredit && !"usd".equals(currency)) {
+                throw new BadRequestException("Store credit can only be used on orders in USD");
+            }
             long loyaltyDiscountCents = 0L;
             UUID loyaltyCompanyId = null;
             if (loyaltyPointsToRedeem > 0) {
@@ -1241,11 +1261,19 @@ public class OrderServiceImpl implements OrderService {
                     throw new BadRequestException("Cannot redeem loyalty points: " + quote.getInvalidReason());
                 }
                 loyaltyDiscountCents = quote.getDiscountCents();
+                if (loyaltyDiscountCents > CheckoutTotals.loyaltyEligibleCents(loyaltyCompanyId, cartLines, pricing)) {
+                    throw new BadRequestException(
+                            "These points are worth more than the items they can be used on. Use fewer points.");
+                }
             }
 
             CheckoutTotals totals = CheckoutTotals.of(pricing,
-                    user.getTier() == backend.models.enums.UserTier.PREMIUM, loyaltyDiscountCents);
+                    user.getTier() == backend.models.enums.UserTier.PREMIUM, loyaltyDiscountCents, giftCards);
+            if (useStoreCredit) {
+                totals = totals.payWithCredit(creditService.getSpendableCents(userId), StripeMinimum.cents(currency));
+            }
             BigDecimal finalTotal = totals.finalTotal();
+            long creditAppliedCents = totals.creditAppliedCents();
             long premiumDiscountCents = totals.premiumDiscountCents();
 
             long amountInCents = finalTotal.multiply(BigDecimal.valueOf(100))
@@ -1268,7 +1296,7 @@ public class OrderServiceImpl implements OrderService {
             // including every adjustment that shaped it (coupon, loyalty, premium, shipping, tax). Any
             // drift beyond a small rounding allowance is logged so a recurring engine bug is visible in
             // operations, without failing the customer's order.
-            reconcileOrderTotal(orderItems, finalTotal, couponDiscountAmount, loyaltyDiscountCents,
+            reconcileOrderTotal(orderItems, finalTotal.add(MoneyUtil.fromCents(creditAppliedCents)), couponDiscountAmount, loyaltyDiscountCents,
                     premiumDiscountCents, pricing.shippingAmount(), pricing.taxAmount());
 
             Order order = new Order();
@@ -1294,6 +1322,7 @@ public class OrderServiceImpl implements OrderService {
             order.setReservationExpiresAt(Instant.now().plus(Duration.ofMinutes(holdMinutes)));
             order.setPriorityOrder(user.getTier() == backend.models.enums.UserTier.PREMIUM);
             order.setPremiumDiscountCents(premiumDiscountCents);
+            order.setCreditAppliedCents(creditAppliedCents);
             if (shippingRate != null) {
                 setShippingRate(order, shippingRate);
                 order.setShippingCostCents(shippingCostCents); // after free-shipping promotions
@@ -1357,6 +1386,10 @@ public class OrderServiceImpl implements OrderService {
                 order.setLoyaltyPointsApplied(loyaltyPointsToRedeem);
                 order.setLoyaltyDiscountCents(loyaltyDiscountCents);
                 order = orderRepository.save(order);
+            }
+
+            if (creditAppliedCents > 0) {
+                creditService.redeemCredit(userId, order.getId(), creditAppliedCents);
             }
 
             // --- Create per-vendor SubOrders for marketplace carts ---
@@ -1644,6 +1677,14 @@ public class OrderServiceImpl implements OrderService {
         releaseCouponUsage(order);
         releasePromotionUsage(order);
         loyaltyService.restoreRedeemedPoints(orderId);
+        if (order.getCreditAppliedCents() > 0) {
+            // The old expiry is kept, so ordering and cancelling cannot extend a credit.
+            creditService.refundOrderCredit(orderId, null, Duration.ZERO);
+        }
+    }
+
+    private static boolean isGiftCard(OrderItem item) {
+        return item.getProduct() != null && item.getProduct().getProductType() == ProductType.GIFT_CARD;
     }
 
     private static String truncate(String value, int max) {
@@ -1825,6 +1866,10 @@ public class OrderServiceImpl implements OrderService {
                     "Orders can only be cancelled before they are shipped (status: " + preStatus + ")");
         }
 
+        if (order.getItems().stream().anyMatch(OrderServiceImpl::isGiftCard)) {
+            giftCardService.voidForCancelledOrder(order.getId());
+        }
+
         order.setStatus(OrderStatus.CANCELLED);
         order.setCancelledAt(Instant.now());
         order.setCancellationReason(reason);
@@ -1834,7 +1879,11 @@ public class OrderServiceImpl implements OrderService {
         String intentId = order.getPaymentIntentId();
         if (intentId != null) {
             if (preStatus == OrderStatus.PAID || preStatus == OrderStatus.PACKED) {
-                refund = queueRefund(order, MoneyUtil.toCents(order.getTotalAmount()));
+                long leftToRefund = MoneyUtil.toCents(order.getTotalAmount()) - order.getRefundedAmountCents();
+                if (leftToRefund > 0) {
+                    refund = queueRefund(order, leftToRefund);
+                    if (order.getRefundedAmountCents() > 0) refund.setRefundKey("cancel");
+                }
             } else if (collected) {
                 refund = queueRefund(order, null);
             } else {
@@ -2198,7 +2247,11 @@ public class OrderServiceImpl implements OrderService {
                     if (intentId == null) {
                         throw new IllegalStateException("No payment intent id in detail: " + detail);
                     }
-                    paymentService.refundPayment(intentId, centsToRefund);
+                    if (compensation.getRefundKey() != null) {
+                        paymentService.refundPayment(intentId, centsToRefund, compensation.getRefundKey());
+                    } else {
+                        paymentService.refundPayment(intentId, centsToRefund);
+                    }
                 }
             }
             compensation.setStatus(CompensationStatus.COMPLETED);
@@ -4836,8 +4889,10 @@ public class OrderServiceImpl implements OrderService {
         // post-promotion subtotal; the charged total is lower after loyalty and Premium. Shipping and
         // tax are not the vendors' money, so they must not make up for those discounts.
         BigDecimal allLinesNet = items.stream().map(this::lineNet).reduce(BigDecimal.ZERO, BigDecimal::add);
+        // Store credit is the platform's money, so it counts as collected.
         BigDecimal collected = order.getTotalAmount() != null
                 ? order.getTotalAmount()
+                        .add(MoneyUtil.fromCents(order.getCreditAppliedCents()))
                         .subtract(MoneyUtil.fromCents(order.getShippingCostCents()))
                         .subtract(order.getTaxAmount() != null ? order.getTaxAmount() : BigDecimal.ZERO)
                         .max(BigDecimal.ZERO)

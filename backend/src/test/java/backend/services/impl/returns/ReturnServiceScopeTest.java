@@ -93,7 +93,8 @@ class ReturnServiceScopeTest {
                 riskProperties,
                 mock(ActivityEventPublisher.class),
                 mock(LoyaltyService.class),
-                mock(AuthAuditLogger.class));
+                mock(AuthAuditLogger.class),
+                org.mockito.Mockito.mock(backend.services.intf.customers.CustomerCreditService.class));
 
         // requestReturn now locks the order — delegate the lock finder to the non-locking stub.
         org.mockito.Mockito.lenient().when(orderRepository.findByIdAndUserIdForUpdate(any(), any()))

@@ -20,6 +20,9 @@ public record PricingQuoteResponse(
         TaxSource taxSource,
         /** Premium member discount, already taken off {@code finalTotal}. */
         BigDecimal premiumDiscount,
+        /** Null without a signed-in buyer. */
+        RewardsResponse rewards,
+        /** Amount to charge, after points and store credit. */
         BigDecimal finalTotal,
         String currency,
         List<String> warnings,

@@ -341,6 +341,7 @@ class OrderIssueServiceImplTest {
         Order o = new Order();
         o.setId(id);
         o.setUser(owner);
+        o.setTotalAmount(new java.math.BigDecimal("10.00"));
         return o;
     }
 
@@ -426,27 +427,29 @@ class OrderIssueServiceImplTest {
                 () -> service.listIssues(userId, null, 0, 20));
     }
 
+    /** Paid 10.00 by card and 5.00 with credit, of which 12.00 was already refunded. */
     @Test
-    void resolveWithCredit_creditAppliedExceedsRequest_netCompensationIsZero() {
-        UUID issueId = TestIds.uuid(81); UUID staffId = TestIds.uuid(82);
+    void resolveWithCredit_isCappedAtWhatIsLeftOfThePayment() {
+        UUID issueId = TestIds.uuid(81); UUID staffId = TestIds.uuid(82); UUID orderId = TestIds.uuid(84);
         User staff    = makeUser(staffId, UserRole.SUPPORT);
         User customer = makeUser(TestIds.uuid(83), UserRole.USER);
-        Order order   = makeOrder(TestIds.uuid(84), customer);
-        order.setCreditAppliedCents(500L); // already applied 500c
+        Order order   = makeOrder(orderId, customer);
+        order.setCreditAppliedCents(500L);
+        order.setRefundedAmountCents(800L);
         OrderIssue issue = makeIssue(issueId, order, staff);
 
+        when(customerCreditService.getRefundedCents(orderId)).thenReturn(400L);
         when(userRepository.findById(staffId)).thenReturn(Optional.of(staff));
         when(issueRepository.findById(issueId)).thenReturn(Optional.of(issue));
         when(customerCreditService.issueCredit(any(), any(), any(), any(), any()))
                 .thenReturn(makeCreditResponse(TestIds.uuid(85)));
         when(issueRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        // request.amountCents (200) < creditAlreadyApplied (500) → netCompensation clamped to 0
-        service.resolveWithCredit(issueId, staffId, new ResolveWithCreditRequest(200L, "Partial refund"));
+        service.resolveWithCredit(issueId, staffId, new ResolveWithCreditRequest(2000L, "Sorry"));
 
         verify(customerCreditService).issueCredit(any(),
                 argThat(req -> req instanceof backend.dtos.requests.credit.IssueCreditRequest cr
-                        && cr.amountCents() == 0L),
+                        && cr.amountCents() == 300L),
                 any(), any(), any());
     }
 

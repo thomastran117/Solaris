@@ -45,6 +45,7 @@ import backend.repositories.LoyaltyTierRepository;
 import backend.repositories.LoyaltyTransactionRepository;
 import backend.services.intf.promotions.LoyaltyEventPublisher;
 import backend.services.intf.promotions.LoyaltyService;
+import backend.services.pricing.RedeemablePoints;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -193,6 +194,19 @@ public class LoyaltyServiceImpl implements LoyaltyService {
         long discountCents = (long) pointsToRedeem * policy.getPointValueCents();
         return new LoyaltyRedemptionQuoteResponse(userId, companyId, pointsToRedeem, discountCents,
                 balance, balance - pointsToRedeem, true, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public RedeemablePoints getRedeemablePoints(UUID userId, UUID companyId, long eligibleCents) {
+        LoyaltyPolicy policy = policyRepository.findFirstByCompanyIdAndActiveTrue(companyId).orElse(null);
+        if (policy == null || policy.getPointValueCents() <= 0) return RedeemablePoints.NONE;
+        long balance = accountRepository.findByUserIdAndCompanyId(userId, companyId)
+                .map(LoyaltyAccount::getPointsBalance).orElse(0L);
+        long usable = Math.min(Math.min(balance, eligibleCents / policy.getPointValueCents()), Integer.MAX_VALUE);
+        boolean enough = usable > 0 && usable >= policy.getMinRedemptionPoints();
+        return new RedeemablePoints(balance, enough ? (int) usable : 0, policy.getMinRedemptionPoints(),
+                policy.getPointValueCents());
     }
 
     // -------------------------------------------------------------------------

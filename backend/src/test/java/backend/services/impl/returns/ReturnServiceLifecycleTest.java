@@ -101,7 +101,8 @@ class ReturnServiceLifecycleTest {
                 riskProperties,
                 activityEventPublisher,
                 loyaltyService,
-                mock(AuthAuditLogger.class)
+                mock(AuthAuditLogger.class),
+                org.mockito.Mockito.mock(backend.services.intf.customers.CustomerCreditService.class)
         );
 
         // requestReturn now locks the order — delegate the lock finder to the non-locking stub.

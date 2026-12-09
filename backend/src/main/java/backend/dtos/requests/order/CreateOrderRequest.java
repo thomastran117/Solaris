@@ -66,6 +66,9 @@ public class CreateOrderRequest {
     @Min(value = 0, message = "Loyalty points to redeem cannot be negative")
     private Integer loyaltyPointsToRedeem;
 
+    /** Pay with as much store credit as possible; the rest is charged. USD orders only. */
+    private Boolean useStoreCredit;
+
     /** DELIVERY (default) ships to the address below; PICKUP collects from pickupLocationId. */
     private FulfillmentMethod fulfillmentMethod = FulfillmentMethod.DELIVERY;
 

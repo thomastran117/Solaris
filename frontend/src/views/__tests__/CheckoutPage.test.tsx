@@ -243,6 +243,61 @@ describe("CheckoutPage", () => {
     );
   });
 
+  it("pays with points and store credit", async () => {
+    const rewards = {
+      pointsBalance: 900,
+      usablePoints: 500,
+      usablePointsValue: 5,
+      redeemedPoints: 0,
+      pointsDiscount: 0,
+      creditBalance: 300,
+      creditUsable: true,
+      creditApplied: 0,
+    };
+    quote.mockImplementation((body) =>
+      Promise.resolve({
+        data: {
+          subtotal: 199.99,
+          finalTotal: body.useStoreCredit ? 0 : 204.99,
+          taxSource: "NONE",
+          shippingAmount: 5,
+          currency: "USD",
+          warnings: [],
+          rewards: {
+            ...rewards,
+            redeemedPoints: body.loyaltyPointsToRedeem ? 500 : 0,
+            pointsDiscount: body.loyaltyPointsToRedeem ? 5 : 0,
+            creditApplied: body.useStoreCredit ? 199.99 : 0,
+          },
+        },
+      })
+    );
+    create.mockResolvedValue({
+      data: { id: "o9", status: "PAID", items: [] },
+    });
+    const user = userEvent.setup();
+    renderCheckout();
+    await fillAddress(user);
+    await user.click(await screen.findByLabelText("Use 500 points (−$5.00)"));
+    await user.click(
+      screen.getByLabelText("Use store credit ($300.00 available)")
+    );
+    const placeOrder = await screen.findByRole(
+      "button",
+      { name: "Place order" },
+      { timeout: 3000 }
+    );
+    await waitFor(() => expect(placeOrder).toBeEnabled(), { timeout: 3000 });
+    await user.click(placeOrder);
+
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls[0][0]).toMatchObject({
+      expectedTotalCents: 0,
+      loyaltyPointsToRedeem: 500,
+      useStoreCredit: true,
+    });
+  });
+
   it("asks for email confirmation on 428 and resubmits with the token", async () => {
     create
       .mockRejectedValueOnce(

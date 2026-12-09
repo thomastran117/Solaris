@@ -10,6 +10,7 @@ import backend.dtos.responses.pricing.AppliedPromotionResponse;
 import backend.dtos.responses.pricing.LineAvailabilityResponse;
 import backend.dtos.responses.pricing.LineBreakdownResponse;
 import backend.dtos.responses.pricing.PricingQuoteResponse;
+import backend.dtos.responses.pricing.RewardsResponse;
 import backend.exceptions.http.BadRequestException;
 import backend.models.core.BundleItem;
 import backend.models.core.Product;
@@ -25,8 +26,10 @@ import backend.repositories.ProductKitRepository;
 import backend.repositories.ProductRepository;
 import backend.repositories.ProductVariantRepository;
 import backend.repositories.UserRepository;
+import backend.services.intf.customers.CustomerCreditService;
 import backend.services.intf.pricing.PricingEngine;
 import backend.services.intf.products.PricingQuoteService;
+import backend.services.intf.promotions.LoyaltyService;
 import backend.services.pricing.AppliedPromotion;
 import backend.services.pricing.CartContext;
 import backend.services.pricing.CartLine;
@@ -34,17 +37,22 @@ import backend.services.pricing.CheckoutTotals;
 import backend.services.pricing.KitPricing;
 import backend.services.pricing.LineBreakdown;
 import backend.services.pricing.PricingResult;
+import backend.services.pricing.RedeemablePoints;
 import backend.services.pricing.TaxDestination;
 import backend.utils.MoneyUtil;
+import backend.utils.StripeMinimum;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongUnaryOperator;
 
 @Service
 public class PricingQuoteServiceImpl implements PricingQuoteService {
@@ -55,6 +63,8 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
     private final BundleRepository bundleRepository;
     private final ProductKitRepository kitRepository;
     private final InventoryLocationRepository locationRepository;
+    private final LoyaltyService loyaltyService;
+    private final CustomerCreditService creditService;
     private final UserRepository userRepository;
 
     public PricingQuoteServiceImpl(
@@ -64,6 +74,8 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
             BundleRepository bundleRepository,
             ProductKitRepository kitRepository,
             InventoryLocationRepository locationRepository,
+            LoyaltyService loyaltyService,
+            CustomerCreditService creditService,
             UserRepository userRepository) {
         this.pricingEngine = pricingEngine;
         this.productRepository = productRepository;
@@ -71,6 +83,8 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
         this.bundleRepository = bundleRepository;
         this.kitRepository = kitRepository;
         this.locationRepository = locationRepository;
+        this.loyaltyService = loyaltyService;
+        this.creditService = creditService;
         this.userRepository = userRepository;
     }
 
@@ -124,8 +138,50 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
         boolean premium = userId != null && userRepository.findById(userId)
                 .map(user -> user.getTier() == UserTier.PREMIUM)
                 .orElse(false);
-        return toResponse(result, CheckoutTotals.of(result, premium, 0L), currency,
-                availability(lines, request.getItems()));
+        BigDecimal giftCards = result.lines().stream()
+                .filter(line -> lines.get(line.index()).giftCard())
+                .map(LineBreakdown::effectiveLineTotal)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        // Same rule as order creation: gift cards cannot be bought with points or credit.
+        boolean rewardsAllowed = userId != null && giftCards.signum() == 0 && !cartLines.isEmpty();
+
+        RedeemablePoints points = RedeemablePoints.NONE;
+        if (rewardsAllowed) {
+            UUID loyaltyCompanyId = loyaltyCompanyId(cartLines);
+            points = loyaltyService.getRedeemablePoints(userId, loyaltyCompanyId,
+                    CheckoutTotals.loyaltyEligibleCents(loyaltyCompanyId, cartLines, result));
+        }
+        LongUnaryOperator totalAfter = discountCents -> MoneyUtil.toCents(
+                CheckoutTotals.of(result, premium, discountCents, giftCards).finalTotal());
+        long minimumCharge = StripeMinimum.cents(currency);
+        int usablePoints = points.limit(points.maxPoints(), totalAfter, minimumCharge);
+        int redeemedPoints = request.getLoyaltyPointsToRedeem() == null ? 0
+                : points.limit(request.getLoyaltyPointsToRedeem(), totalAfter, minimumCharge);
+        CheckoutTotals totals = CheckoutTotals.of(result, premium, points.valueCents(redeemedPoints), giftCards);
+
+        boolean creditUsable = rewardsAllowed && "USD".equalsIgnoreCase(currency);
+        long creditCents = userId != null ? creditService.getSpendableCents(userId) : 0L;
+        if (creditUsable && Boolean.TRUE.equals(request.getUseStoreCredit())) {
+            totals = totals.payWithCredit(creditCents, minimumCharge);
+        }
+        RewardsResponse rewards = userId == null ? null : new RewardsResponse(
+                points.balance(),
+                usablePoints,
+                MoneyUtil.fromCents(points.valueCents(usablePoints)),
+                redeemedPoints,
+                MoneyUtil.fromCents(points.valueCents(redeemedPoints)),
+                MoneyUtil.fromCents(creditCents),
+                creditUsable,
+                MoneyUtil.fromCents(totals.creditAppliedCents()));
+        return toResponse(result, totals, rewards, currency, availability(lines, request.getItems()));
+    }
+
+    /** Same choice as order creation: the first product decides, then bundles, then kits. */
+    private static UUID loyaltyCompanyId(List<CartLine> lines) {
+        return lines.stream()
+                .min(Comparator.comparingInt(line -> line.productId() != null ? 0 : line.bundleId() != null ? 1 : 2))
+                .map(line -> line.marketplaceId() != null ? line.marketplaceId() : line.companyId())
+                .orElseThrow();
     }
 
     private record StockKey(UUID productId, UUID variantId) {}
@@ -135,9 +191,9 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
 
     /** A request line: either a {@code rejection} reason, or everything needed to price and stock it. */
     private record Line(int index, String rejection, CartLine cartLine, Map<StockKey, StockNeed> needs,
-                        boolean oversellAllowed) {
+                        boolean oversellAllowed, boolean giftCard) {
         static Line rejected(int index, String reason) {
-            return new Line(index, reason, null, Map.of(), false);
+            return new Line(index, reason, null, Map.of(), false, false);
         }
     }
 
@@ -184,7 +240,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
         boolean oversell = variant != null
                 ? oversellAllowed(variant.isBackorderEnabled(), variant.isPreorderEnabled(), product)
                 : oversellAllowed(product.isBackorderEnabled(), product.isPreorderEnabled(), product);
-        return new Line(index, null, cartLine, needs, oversell);
+        return new Line(index, null, cartLine, needs, oversell, giftCard);
     }
 
     private Line resolveBundle(int index, Item item, String currency) {
@@ -208,7 +264,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
         CartLine cartLine = new CartLine(index, null, null, item.getQuantity(), bundle.getPrice(),
                 bundle.getCompany().getId(), bundle.getId());
         return new Line(index, null, cartLine, needs,
-                bundle.isPreorderEnabled() && bundle.getCompany().isPreordersEnabled());
+                bundle.isPreorderEnabled() && bundle.getCompany().isPreordersEnabled(), false);
     }
 
     private Line resolveKit(int index, Item item, String currency) {
@@ -231,7 +287,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
         }
         CartLine cartLine = new CartLine(index, null, null, item.getQuantity(), pricing.unitPrice(),
                 kit.getCompany().getId(), null);
-        return new Line(index, null, cartLine, needs, false);
+        return new Line(index, null, cartLine, needs, false, false);
     }
 
     private static void addNeed(Map<StockKey, StockNeed> needs, Product product, ProductVariant variant, int perUnit) {
@@ -309,7 +365,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
         return LineAvailabilityResponse.shortOfStock(index, Math.max(stock, 0));
     }
 
-    private PricingQuoteResponse toResponse(PricingResult r, CheckoutTotals totals, String currency,
+    private PricingQuoteResponse toResponse(PricingResult r, CheckoutTotals totals, RewardsResponse rewards, String currency,
                                             List<LineAvailabilityResponse> availability) {
         List<LineBreakdownResponse> lines = new ArrayList<>(r.lines().size());
         for (LineBreakdown lb : r.lines()) {
@@ -343,6 +399,7 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
                 r.taxAmount(),
                 r.taxSource(),
                 MoneyUtil.fromCents(totals.premiumDiscountCents()),
+                rewards,
                 totals.finalTotal(),
                 currency,
                 r.warnings(),

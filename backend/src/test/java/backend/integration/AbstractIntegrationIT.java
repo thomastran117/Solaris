@@ -229,7 +229,8 @@ public abstract class AbstractIntegrationIT {
             throws Exception {
         java.util.Map<String, Object> body = new java.util.LinkedHashMap<>(order);
         java.util.Map<String, Object> quote = new java.util.LinkedHashMap<>();
-        for (String field : new String[]{"items", "currency", "couponCode", "pickupLocationId"}) {
+        for (String field : new String[]{"items", "currency", "couponCode", "pickupLocationId",
+                "loyaltyPointsToRedeem", "useStoreCredit"}) {
             quote.put(field, order.get(field));
         }
         if (!"PICKUP".equals(order.get("fulfillmentMethod"))) {

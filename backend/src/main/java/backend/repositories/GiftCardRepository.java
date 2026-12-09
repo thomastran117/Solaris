@@ -24,6 +24,10 @@ public interface GiftCardRepository extends JpaRepository<GiftCard, UUID> {
     Page<GiftCard> findAllByPurchasedByUserIdOrderByCreatedAtDesc(UUID userId, Pageable pageable);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT g FROM GiftCard g WHERE g.purchasedOnOrderId = ?1")
+    java.util.List<GiftCard> findAllByOrderIdWithLock(UUID orderId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT g FROM GiftCard g WHERE g.id = ?1")
     Optional<GiftCard> findByIdWithLock(UUID id);
 

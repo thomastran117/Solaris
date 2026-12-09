@@ -158,6 +158,11 @@ public class StripePaymentServiceImpl implements PaymentService {
 
     @Override
     public RefundResult refundPayment(String paymentIntentId, Long amountInCents) {
+        return refundPayment(paymentIntentId, amountInCents, null);
+    }
+
+    @Override
+    public RefundResult refundPayment(String paymentIntentId, Long amountInCents, String refundKey) {
         return executeWithRetry(() -> {
             RefundCreateParams.Builder params = RefundCreateParams.builder()
                     .setPaymentIntent(paymentIntentId);
@@ -166,7 +171,8 @@ public class StripePaymentServiceImpl implements PaymentService {
                 params.setAmount(amountInCents);
             }
 
-            String idempotencyKey = "refund:" + paymentIntentId + ":" + (amountInCents != null ? amountInCents : "full");
+            String idempotencyKey = "refund:" + paymentIntentId + ":" + (amountInCents != null ? amountInCents : "full")
+                    + (refundKey != null ? ":" + refundKey : "");
             RequestOptions opts = RequestOptions.builder()
                     .setIdempotencyKey(idempotencyKey)
                     .build();

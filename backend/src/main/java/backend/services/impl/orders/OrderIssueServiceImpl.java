@@ -1,5 +1,6 @@
 package backend.services.impl.orders;
 
+import backend.utils.MoneyUtil;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -235,13 +236,16 @@ public class OrderIssueServiceImpl implements OrderIssueService {
         requireNonTerminal(issue);
 
         UUID customerId = issue.getOrder().getUser().getId();
-        // Deduct any credit the customer already spent on this order so we don't
-        // return more than they actually paid. E.g. $100 order paid $30 credit +
-        // $70 Stripe → compensation is capped at $100 - $30 = $70 new credit.
-        long creditAlreadyApplied = issue.getOrder().getCreditAppliedCents();
-        long netCompensation = Math.max(0L, request.amountCents() - creditAlreadyApplied);
+        // Never give back more than the customer paid, by card and store credit together.
+        Order order = issue.getOrder();
+        long paidCents = MoneyUtil.toCents(order.getTotalAmount()) + order.getCreditAppliedCents()
+                - order.getRefundedAmountCents() - customerCreditService.getRefundedCents(order.getId());
+        long compensation = Math.min(request.amountCents(), paidCents);
+        if (compensation <= 0) {
+            throw new BadRequestException("This order has already been refunded in full");
+        }
         IssueCreditRequest creditRequest = new IssueCreditRequest(
-                netCompensation,
+                compensation,
                 CreditEntryType.COMPENSATION_ISSUED,
                 request.reason(),
                 null

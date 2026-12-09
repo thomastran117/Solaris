@@ -20,8 +20,12 @@ import backend.repositories.UserRepository;
 import backend.services.intf.customers.CustomerCreditService;
 import backend.utilities.SecurityUtils;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class CustomerCreditServiceImpl implements CustomerCreditService {
@@ -87,30 +91,103 @@ public class CustomerCreditServiceImpl implements CustomerCreditService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public long getSpendableCents(UUID userId) {
+        return Math.max(0L, creditRepository.sumBalanceByUserId(userId, Instant.now()));
+    }
+
+    @Override
     @Transactional
-    public CreditEntryResponse redeemCredit(UUID userId, UUID orderId, long amountCents) {
+    public void redeemCredit(UUID userId, UUID orderId, long amountCents) {
         if (amountCents <= 0) {
             throw new BadRequestException("Redemption amount must be greater than zero");
         }
 
-        // Pessimistic lock prevents concurrent double-spend
+        // Pessimistic lock prevents concurrent double-spend. Read again afterwards: entries added
+        // while waiting for the lock are not part of the locked result.
         creditRepository.findAllByUserIdForUpdate(userId);
-        long balance = creditRepository.sumBalanceByUserId(userId, Instant.now());
-        if (balance < amountCents) {
-            throw new BadRequestException(
-                    "Insufficient credit balance. Available: " + balance + " cents, requested: " + amountCents + " cents");
+        List<CustomerCredit> entries = creditRepository.findActiveByUserId(userId, Instant.now());
+
+        Map<UUID, Long> left = new HashMap<>();
+        for (CustomerCredit entry : entries) {
+            if (entry.getAmountCents() > 0) left.put(entry.getId(), entry.getAmountCents());
+        }
+        long debt = 0; // negative entries whose credit is unknown or gone
+        for (CustomerCredit entry : entries) {
+            if (entry.getAmountCents() >= 0) continue;
+            if (entry.getSourceCreditId() != null && left.containsKey(entry.getSourceCreditId())) {
+                left.merge(entry.getSourceCreditId(), entry.getAmountCents(), Long::sum);
+            } else {
+                debt -= entry.getAmountCents();
+            }
         }
 
         User customer = userRepository.getReferenceById(userId);
+        long needed = amountCents;
+        for (CustomerCredit source : entries) {
+            long available = left.getOrDefault(source.getId(), 0L);
+            long absorbed = Math.min(available, debt);
+            debt -= absorbed;
+            long spent = Math.min(available - absorbed, needed);
+            if (spent <= 0) continue;
+            needed -= spent;
+            CustomerCredit entry = orderEntry(customer, orderId, -spent, CreditEntryType.REDEEMED, source.getExpiresAt());
+            entry.setSourceCreditId(source.getId());
+            creditRepository.save(entry);
+        }
+        if (needed > 0) {
+            throw new BadRequestException("Insufficient credit balance. Available: "
+                    + (amountCents - needed) + " cents, requested: " + amountCents + " cents");
+        }
+        log.info("User {} redeemed {} cents credit on order {}", userId, amountCents, orderId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public long getRefundedCents(UUID orderId) {
+        return creditRepository.sumRefundedOnOrder(orderId);
+    }
+
+    @Override
+    @Transactional
+    public void refundOrderCredit(UUID orderId, Long amountCents, Duration minimumValidity) {
+        List<CustomerCredit> redemptions = creditRepository.findAllByRedeemedOnOrderId(orderId).stream()
+                .filter(entry -> entry.getType() == CreditEntryType.REDEEMED)
+                .sorted(Comparator.comparing(CustomerCredit::getExpiresAt,
+                        Comparator.nullsFirst(Comparator.reverseOrder())))
+                .toList();
+        if (redemptions.isEmpty()) return;
+        User customer = redemptions.get(0).getUser();
+        creditRepository.findAllByUserIdForUpdate(customer.getId());
+
+        long alreadyRefunded = creditRepository.sumRefundedOnOrder(orderId);
+        long needed = amountCents != null ? amountCents : Long.MAX_VALUE;
+        Instant earliestExpiry = Instant.now().plus(minimumValidity);
+        for (CustomerCredit redemption : redemptions) {
+            long spent = -redemption.getAmountCents();
+            long skipped = Math.min(spent, alreadyRefunded);
+            alreadyRefunded -= skipped;
+            long refund = Math.min(spent - skipped, needed);
+            if (refund <= 0) continue;
+            needed -= refund;
+            Instant expiresAt = redemption.getExpiresAt();
+            if (expiresAt != null && !minimumValidity.isZero() && expiresAt.isBefore(earliestExpiry)) {
+                expiresAt = earliestExpiry;
+            }
+            creditRepository.save(orderEntry(customer, orderId, refund, CreditEntryType.ORDER_REFUND, expiresAt));
+            log.info("Returned {} cents credit to user {} for order {}", refund, customer.getId(), orderId);
+        }
+    }
+
+    private static CustomerCredit orderEntry(User customer, UUID orderId, long amountCents, CreditEntryType type,
+                                             Instant expiresAt) {
         CustomerCredit entry = new CustomerCredit();
         entry.setUser(customer);
-        entry.setAmountCents(-amountCents);
-        entry.setType(CreditEntryType.REDEEMED);
+        entry.setAmountCents(amountCents);
+        entry.setType(type);
         entry.setRedeemedOnOrderId(orderId);
-
-        creditRepository.save(entry);
-        log.info("User {} redeemed {} cents credit on order {}", userId, amountCents, orderId);
-        return toResponse(entry);
+        entry.setExpiresAt(expiresAt);
+        return entry;
     }
 
     @Override
