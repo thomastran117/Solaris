@@ -39,7 +39,7 @@ public class OrderEmailRelay {
     private final OrderRepository orderRepository;
     private final OrderService orderService;
     private final GuestOrderService guestOrderService;
-    private final KafkaTemplate<String, EmailEvent> kafkaTemplate;
+    private final KafkaTemplate<String, Object> kafkaTemplate;
     private final TransactionTemplate transactionTemplate;
     private final String topic;
     private final boolean enabled;
@@ -49,7 +49,7 @@ public class OrderEmailRelay {
             OrderRepository orderRepository,
             OrderService orderService,
             GuestOrderService guestOrderService,
-            KafkaTemplate<String, EmailEvent> kafkaTemplate,
+            KafkaTemplate<String, Object> kafkaTemplate,
             TransactionTemplate transactionTemplate,
             @Value("${app.kafka.topics.email-events}") String topic,
             @Value("${app.order.email-relay.enabled:true}") boolean enabled) {

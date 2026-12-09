@@ -94,10 +94,7 @@ class OrderReceiptIT extends AbstractIntegrationIT {
         assertEquals(1, receiptRows(orderId));
         assertEquals("PENDING", status(orderId).get("receipt").asText());
 
-        String before = diagnose();
-        int sent = relay.relay();
-        String after = jdbcTemplate.queryForList("select attempts, last_error from order_email_outbox").toString();
-        assertEquals(1, sent, before + " after=" + after);
+        assertEquals(1, relay.relay());
         assertEquals(0, relay.relay());
         EmailEvent.OrderReceiptEmail receipt = sentReceipt();
         assertEquals("receipt-buyer@example.com", receipt.toEmail());
@@ -253,22 +250,6 @@ class OrderReceiptIT extends AbstractIntegrationIT {
     private MockHttpServletResponse guestCall(MockHttpServletRequestBuilder request, String token) throws Exception {
         return mockMvc.perform(request.header("User-Agent", TEST_USER_AGENT).header("X-Order-Token", token))
                 .andReturn().getResponse();
-    }
-
-    /** Temporary: what the relay should find. */
-    @Autowired private backend.repositories.OrderEmailRepository emailRepository;
-    @Autowired private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
-
-    private String diagnose() {
-        String rows = jdbcTemplate.queryForList(
-                "select now() as db_now, created_at, next_attempt_at, sent_at, attempts from order_email_outbox").toString();
-        Integer claimed = transactionTemplate.execute(s -> emailRepository.claimDue(java.time.Instant.now(), 50).size());
-        boolean active = org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive();
-        String manager = transactionTemplate.getTransactionManager() == null ? "null"
-                : transactionTemplate.getTransactionManager().getClass().getName();
-        return "rows=" + rows + " claimedInTemplate=" + claimed + " javaNow=" + java.time.Instant.now()
-                + " txActiveOutside=" + active + " manager=" + manager
-                + " readOnly=" + transactionTemplate.isReadOnly();
     }
 
     private int receiptRows(UUID orderId) {
