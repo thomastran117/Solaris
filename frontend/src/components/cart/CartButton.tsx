@@ -1,17 +1,15 @@
 "use client";
 
 import { ShoppingBag } from "lucide-react";
-import { useAppSelector } from "../../stores/hooks";
-import { selectCartCount, selectCartHydrated } from "../../stores/cartSlice";
+import { useCart } from "../../hooks/useCart";
 import { IconButton } from "../ui/IconButton";
 import { useCartDrawer } from "./CartDrawer";
 
-/** Header cart button. The count appears once the stored cart has loaded. */
+/** Header cart button. The count appears once the cart has loaded. */
 export function CartButton() {
   const { openCart } = useCartDrawer();
-  const count = useAppSelector(selectCartCount);
-  const hydrated = useAppSelector(selectCartHydrated);
-  const shown = hydrated && count > 0;
+  const { count, ready } = useCart();
+  const shown = ready && count > 0;
 
   return (
     <IconButton

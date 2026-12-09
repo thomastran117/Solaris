@@ -1,6 +1,8 @@
+import { roundPrice, toOrderItem } from "./cart";
+import { formatMoney } from "./format";
 import type { CartLine } from "../stores/cartSlice";
 import type { CustomerAddress } from "../types/address";
-import type { CreateOrderItem, CreateOrderRequest } from "../types/order";
+import type { CreateOrderRequest } from "../types/order";
 import type {
   LineAvailability,
   PricingQuote,
@@ -8,73 +10,60 @@ import type {
 } from "../types/pricing";
 import { NEW_ADDRESS, type CheckoutValues } from "../schemas/checkout";
 
-export function toOrderItems(lines: CartLine[]): CreateOrderItem[] {
-  return lines.map((line) =>
-    line.kind === "product"
-      ? {
-          productId: line.productId,
-          variantId: line.variantId,
-          quantity: line.quantity,
-        }
-      : {
-          kitId: line.kitId,
-          kitSelections: line.selections,
-          quantity: line.quantity,
-        }
-  );
-}
-
-/** Pricing quotes cover product lines only; kit lines are shown as estimates. */
+/** Every cart line, with the price the shopper last accepted so the quote can report a change. */
 export function toQuoteItems(lines: CartLine[]): PricingQuoteItem[] {
-  return lines.flatMap((line) =>
-    line.kind === "product"
-      ? [
-          {
-            productId: line.productId,
-            variantId: line.variantId,
-            quantity: line.quantity,
-          },
-        ]
-      : []
-  );
+  return lines.map((line) => ({
+    ...toOrderItem(line),
+    expectedUnitPrice: roundPrice(line.price),
+  }));
 }
 
 /**
- * Cart lines the latest quote reports as not orderable, keyed by `lineId`. The quote's
- * availability indexes follow {@link toQuoteItems} (product lines only), so they're mapped
- * back through the same filter.
+ * What the latest quote has to say about each cart line, keyed by `lineId`: it can't be ordered as
+ * it is, or its price changed. Lines without an issue are left out.
  */
-export function unavailableLines(
+export function lineIssues(
   lines: CartLine[],
   quote: PricingQuote | undefined
 ): Map<string, LineAvailability> {
   const out = new Map<string, LineAvailability>();
-  if (!quote?.availability) return out;
-  const productLines = lines.filter((l) => l.kind === "product");
-  for (const a of quote.availability) {
-    const line = productLines[a.index];
-    if (line && !a.available) out.set(line.lineId, a);
+  for (const a of quote?.availability ?? []) {
+    const line = lines[a.index];
+    if (line && (!a.available || a.priceChanged)) out.set(line.lineId, a);
   }
   return out;
 }
 
 /**
- * {@link unavailableLines} for a quote query, ignoring placeholder data. While the quote for an
+ * {@link lineIssues} for a quote query, ignoring placeholder data. While the quote for an
  * edited cart loads, the query keeps the previous response, whose indexes refer to the old lines;
  * mapping them onto the new cart could flag (and block) an item the shopper didn't touch.
  */
-export function currentUnavailableLines(
+export function currentLineIssues(
   lines: CartLine[],
   quote: { data?: PricingQuote; isPlaceholderData: boolean }
 ): Map<string, LineAvailability> {
-  return unavailableLines(
-    lines,
-    quote.isPlaceholderData ? undefined : quote.data
-  );
+  return lineIssues(lines, quote.isPlaceholderData ? undefined : quote.data);
 }
 
-/** Shopper-facing explanation for an unavailable cart line. */
-export function unavailableMessage(a: LineAvailability): string {
+/** A lower price needs no approval; a higher one does, and so does anything not orderable. */
+export function isBlocking(line: CartLine, issue: LineAvailability): boolean {
+  return !issue.available || (issue.unitPrice ?? 0) > line.price;
+}
+
+/** Lines that must be changed, accepted or removed before checkout. */
+export function blockedLines(
+  lines: CartLine[],
+  issues: Map<string, LineAvailability>
+): CartLine[] {
+  return lines.filter((line) => {
+    const issue = issues.get(line.lineId);
+    return issue && isBlocking(line, issue);
+  });
+}
+
+/** Shopper-facing explanation of an issue. */
+export function issueMessage(line: CartLine, a: LineAvailability): string {
   switch (a.reason) {
     case "INSUFFICIENT_STOCK":
       return `Only ${a.availableQuantity ?? 0} left — lower the quantity.`;
@@ -84,8 +73,13 @@ export function unavailableMessage(a: LineAvailability): string {
       return "Choose a variant for this item.";
     case "CURRENCY_MISMATCH":
       return "Sold in another currency — remove it to continue.";
-    default:
+    case "NOT_PURCHASABLE":
       return "No longer available — remove it to continue.";
+    default: {
+      const now = a.unitPrice ?? line.price;
+      const was = formatMoney(line.price, line.currency);
+      return `Price ${now > line.price ? "went up" : "dropped"} from ${was} to ${formatMoney(now, line.currency)}.`;
+    }
   }
 }
 
@@ -104,7 +98,7 @@ export function buildOrderRequest({
   riskVerificationToken?: string | null;
 }): CreateOrderRequest {
   const request: CreateOrderRequest = {
-    items: toOrderItems(lines),
+    items: lines.map(toOrderItem),
     currency,
     fulfillmentMethod: values.fulfillmentMethod,
   };

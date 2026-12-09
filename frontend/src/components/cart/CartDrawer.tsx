@@ -10,16 +10,12 @@ import {
 } from "react";
 import Link from "next/link";
 import { ShoppingBag } from "lucide-react";
-import { useAppSelector } from "../../stores/hooks";
-import {
-  cartSubtotal,
-  groupByCurrency,
-  selectCartCount,
-  selectCartLines,
-} from "../../stores/cartSlice";
+import { useCart } from "../../hooks/useCart";
+import { cartSubtotal, groupByCurrency } from "../../stores/cartSlice";
 import { formatMoney } from "../../lib/format";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
+import { ErrorState } from "../ui/ErrorState";
 import {
   Sheet,
   SheetBody,
@@ -29,6 +25,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "../ui/Sheet";
+import { Skeleton } from "../ui/Skeleton";
 import { CartLineItem } from "./CartLineItem";
 
 interface CartDrawerContextValue {
@@ -67,8 +64,7 @@ function CartDrawer({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const lines = useAppSelector(selectCartLines);
-  const count = useAppSelector(selectCartCount);
+  const { lines, count, ready, failed, retry } = useCart();
   const groups = groupByCurrency(lines);
   const close = () => onOpenChange(false);
   // Checkout handles one currency; mixed carts pick a currency on /cart.
@@ -87,7 +83,16 @@ function CartDrawer({
           </SheetDescription>
         </SheetHeader>
 
-        {lines.length === 0 ? (
+        {failed ? (
+          <SheetBody>
+            <ErrorState title="We couldn't load your cart" onRetry={retry} />
+          </SheetBody>
+        ) : !ready ? (
+          <SheetBody className="space-y-4" aria-busy>
+            <Skeleton className="h-20 rounded-lg" />
+            <Skeleton className="h-20 rounded-lg" />
+          </SheetBody>
+        ) : lines.length === 0 ? (
           <SheetBody className="flex items-center">
             <EmptyState
               icon={ShoppingBag}

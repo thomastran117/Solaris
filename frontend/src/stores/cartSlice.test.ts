@@ -6,7 +6,6 @@ import reducer, {
   hydrateCart,
   removeLine,
   removeLines,
-  selectCartCount,
   setQuantity,
   type CartLine,
 } from "./cartSlice";
@@ -22,7 +21,6 @@ const product = {
   price: 50,
   currency: "USD",
   quantity: 1,
-  marketplaceId: "mp",
   companyId: "c1",
 };
 
@@ -39,7 +37,6 @@ const kit = {
   price: 900,
   currency: "USD",
   quantity: 1,
-  marketplaceId: "mp",
   companyId: "c1",
 };
 
@@ -51,7 +48,6 @@ describe("cartSlice", () => {
     state = reducer(state, addLine({ ...product, quantity: 2, price: 45 }));
     expect(state.lines).toHaveLength(1);
     expect(state.lines[0]).toMatchObject({ quantity: 3, price: 45 });
-    expect(selectCartCount({ cart: state })).toBe(3);
   });
 
   it("keeps different variants and kit configurations apart", () => {
