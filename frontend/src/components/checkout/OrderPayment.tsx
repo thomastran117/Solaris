@@ -146,6 +146,7 @@ export function OrderPayment({
     case "EXPIRED":
     case "FAILED":
     case "CANCELLED":
+    case "REFUND_PENDING":
     case "REFUNDED":
       return <ClosedOrder order={o} info={info} guest={!!guestToken} />;
     default:
@@ -214,12 +215,25 @@ function ClosedOrder({
       title: "This order was cancelled",
       description: "Nothing was charged.",
     },
+    REFUND_PENDING: {
+      icon: Clock,
+      title: "Your refund is on its way",
+      description:
+        "This order was closed and we're returning your payment. It can take a few business days to show.",
+    },
     REFUNDED: {
       icon: XCircle,
       title: "This order was refunded",
       description: "The refund goes back to how you paid.",
     },
-  }[info.status as "EXPIRED" | "FAILED" | "CANCELLED" | "REFUNDED"];
+  }[
+    info.status as
+      | "EXPIRED"
+      | "FAILED"
+      | "CANCELLED"
+      | "REFUND_PENDING"
+      | "REFUNDED"
+  ];
 
   // A guest cart needs details an order doesn't carry; the account cart fills them in itself.
   const canRestore = signedIn && !guest && products.length > 0;

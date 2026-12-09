@@ -23,6 +23,8 @@ export function paymentStatusPollInterval(
       return info.receipt === "PENDING" ? 5_000 : false;
     case "UNDER_REVIEW":
       return 30_000;
+    case "REFUND_PENDING":
+      return 60_000;
     default:
       return false;
   }

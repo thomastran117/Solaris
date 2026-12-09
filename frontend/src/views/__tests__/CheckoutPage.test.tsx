@@ -588,6 +588,20 @@ describe("CheckoutPage", () => {
     });
   });
 
+  it("says a refund is still on its way until it has gone through", async () => {
+    setMockUrl("/checkout?order=o1");
+    get.mockResolvedValue({ data: { ...placedOrder, status: "CANCELLED" } });
+    paymentStatus.mockResolvedValue(statusOf("REFUND_PENDING"));
+    renderCheckout();
+
+    expect(
+      await screen.findByText("Your refund is on its way")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This order was refunded")
+    ).not.toBeInTheDocument();
+  });
+
   describe("as a guest", () => {
     it("asks for an email and offers to sign in instead", async () => {
       const user = userEvent.setup();

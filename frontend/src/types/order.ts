@@ -143,6 +143,8 @@ export type PaymentStatus =
   | "EXPIRED"
   | "FAILED"
   | "CANCELLED"
+  /** Closed, with money still on its way back to the buyer. */
+  | "REFUND_PENDING"
   | "REFUNDED"
   | "UNDER_REVIEW";
 
