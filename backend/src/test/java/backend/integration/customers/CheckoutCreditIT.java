@@ -52,6 +52,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -204,9 +205,11 @@ class CheckoutCreditIT extends AbstractIntegrationIT {
         UUID orderId = UUID.fromString(created(withCheckoutTotals(buyer, delivery(desk))).get("id").asText());
         pay(orderId);
         Map<String, Long> paidOut = new java.util.concurrent.ConcurrentHashMap<>();
-        when(paymentService.refundPayment(anyString(), any())).thenAnswer(inv -> payOut(paidOut, inv.getArgument(1), ""));
-        when(paymentService.refundPayment(anyString(), any(), anyString()))
-                .thenAnswer(inv -> payOut(paidOut, inv.getArgument(1), inv.getArgument(2)));
+        // doAnswer, because when(...) would run the stubs from setUp.
+        doAnswer(inv -> payOut(paidOut, inv.getArgument(1), ""))
+                .when(paymentService).refundPayment(anyString(), any());
+        doAnswer(inv -> payOut(paidOut, inv.getArgument(1), inv.getArgument(2)))
+                .when(paymentService).refundPayment(anyString(), any(), anyString());
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
