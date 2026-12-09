@@ -361,9 +361,9 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
         body = self._read_json() if self.command in ("POST", "PATCH", "PUT") else None
-        # Auth and order bodies are recorded so tests can assert the request shape;
+        # Auth, cart and order bodies are recorded so tests can assert the request shape;
         # the stub only ever sees fixture data.
-        recorded = path.startswith("/api/auth/") or path == "/api/orders"
+        recorded = path.startswith(("/api/auth/", "/api/cart")) or path == "/api/orders"
         self._record(self.path, body if recorded else None)
         cookie = self.headers.get("Cookie") or ""
         csrf_ok = self.headers.get("X-Requested-With") == "XMLHttpRequest"
