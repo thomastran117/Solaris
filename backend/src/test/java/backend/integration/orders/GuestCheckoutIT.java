@@ -48,6 +48,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -163,7 +164,10 @@ class GuestCheckoutIT extends AbstractIntegrationIT {
 
         assertEquals(409, place(EMAIL, key(), body).getStatus());
         when(captchaService.verify(any(), any())).thenReturn(false);
-        assertEquals(400, place(EMAIL, key(), body()).getStatus());
+        var refused = place(EMAIL, key(), body());
+        assertEquals(400, refused.getStatus());
+        // Clients tell a refused captcha from other bad requests by its code.
+        assertTrue(refused.getContentAsString().contains("\"CAPTCHA_REJECTED\""));
 
         assertEquals(users, userRepository.count());
         assertEquals(0, orderRepository.count());
