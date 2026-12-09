@@ -275,6 +275,7 @@ public class ReturnServiceImpl implements ReturnService {
     @RetryOnConcurrency
     public ReturnResponse approveReturn(UUID returnId, UUID companyId, UUID ownerId, MerchantApproveReturnRequest request) {
         Company company = companyAccessService.require(companyId, ownerId, CompanyCapability.FULFILL_ORDERS);
+        returnRepository.findOrderIdById(returnId).ifPresent(this::lockForRefund);
 
         Return ret = requireCompanyScopedReturn(
                 returnRepository.findByIdAndCompanyIdForUpdate(returnId, companyId),
@@ -466,6 +467,7 @@ public class ReturnServiceImpl implements ReturnService {
     @RetryOnConcurrency
     public ReturnResponse merchantInitiateReturn(UUID orderId, UUID companyId, UUID ownerId, MerchantInitiateReturnRequest request) {
         Company company = companyAccessService.require(companyId, ownerId, CompanyCapability.FULFILL_ORDERS);
+        lockForRefund(orderId);
 
         Order order = orderRepository.findByIdAndProductCompanyIdForUpdate(orderId, companyId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
@@ -519,6 +521,7 @@ public class ReturnServiceImpl implements ReturnService {
         User actor = userRepository.findById(actorUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Staff user not found: " + actorUserId));
         SecurityUtils.requireStaff(actor);
+        lockForRefund(orderId);
 
         Order order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
@@ -841,8 +844,17 @@ public class ReturnServiceImpl implements ReturnService {
     }
 
     /**
+     * Lets one refund of an order run at a time, starting from its current state. Otherwise two could
+     * both pay out before one is rolled back and, when retried, pays out again under a new key.
+     */
+    private void lockForRefund(UUID orderId) {
+        orderRepository.findFreshForUpdate(orderId);
+    }
+
+    /**
      * Numbers the refunds of an order, so two of the same amount are not one to Stripe. An attempt
-     * that was rolled back gets the same number again and cannot pay twice.
+     * that was rolled back gets the same number again and cannot pay twice. Needs
+     * {@link #lockForRefund}.
      */
     private String nextRefundKey(Order order) {
         long previous = returnRepository.countByOrderIdAndRefundedAmountCentsIsNotNull(order.getId());

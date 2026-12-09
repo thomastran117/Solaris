@@ -205,7 +205,8 @@ public class LoyaltyServiceImpl implements LoyaltyService {
                 .map(LoyaltyAccount::getPointsBalance).orElse(0L);
         long usable = Math.min(Math.min(balance, eligibleCents / policy.getPointValueCents()), Integer.MAX_VALUE);
         boolean enough = usable > 0 && usable >= policy.getMinRedemptionPoints();
-        return new RedeemablePoints(balance, enough ? (int) usable : 0, policy.getPointValueCents());
+        return new RedeemablePoints(balance, enough ? (int) usable : 0, policy.getMinRedemptionPoints(),
+                policy.getPointValueCents());
     }
 
     // -------------------------------------------------------------------------

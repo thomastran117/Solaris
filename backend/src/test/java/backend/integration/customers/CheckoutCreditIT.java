@@ -195,6 +195,45 @@ class CheckoutCreditIT extends AbstractIntegrationIT {
         assertEquals(6000, orderRepository.findById(orderId).orElseThrow().getRefundedAmountCents());
     }
 
+    /** Different amounts at the same moment: each must be paid out exactly once. */
+    @Test
+    void concurrentRefundsAreEachPaidOutOnce() throws Exception {
+        User staff = createActiveUser("credit-staff2@example.com", "Password1!");
+        staff.setRole(UserRole.SUPPORT);
+        userRepository.save(staff);
+        UUID orderId = UUID.fromString(created(withCheckoutTotals(buyer, delivery(desk))).get("id").asText());
+        pay(orderId);
+        Map<String, Long> paidOut = new java.util.concurrent.ConcurrentHashMap<>();
+        when(paymentService.refundPayment(anyString(), any())).thenAnswer(inv -> payOut(paidOut, inv.getArgument(1), ""));
+        when(paymentService.refundPayment(anyString(), any(), anyString()))
+                .thenAnswer(inv -> payOut(paidOut, inv.getArgument(1), inv.getArgument(2)));
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> results = new ArrayList<>();
+            for (long cents : new long[]{1000, 2500}) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return returnService.issuePartialRefund(orderId, cents, "Race", staff.getId());
+                }));
+            }
+            start.countDown();
+            for (Future<?> result : results) result.get(30, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(3500, paidOut.values().stream().mapToLong(Long::longValue).sum(), paidOut.toString());
+        assertEquals(3500, orderRepository.findById(orderId).orElseThrow().getRefundedAmountCents());
+    }
+
+    /** Like Stripe: the same amount and key is one refund. Slow enough for the requests to overlap. */
+    private static RefundResult payOut(Map<String, Long> paidOut, Long cents, String key) throws InterruptedException {
+        Thread.sleep(300);
+        paidOut.put(cents + ":" + key, cents);
+        return new RefundResult("re_" + cents + key, cents, "usd", "succeeded", "pi");
+    }
+
     // ── Points ────────────────────────────────────────────────────────────────
 
     /** The program belongs to the first seller; the second seller's desk must stay at full price. */

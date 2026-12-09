@@ -52,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongUnaryOperator;
 
 @Service
 public class PricingQuoteServiceImpl implements PricingQuoteService {
@@ -150,18 +151,23 @@ public class PricingQuoteServiceImpl implements PricingQuoteService {
             points = loyaltyService.getRedeemablePoints(userId, loyaltyCompanyId,
                     CheckoutTotals.loyaltyEligibleCents(loyaltyCompanyId, cartLines, result));
         }
-        int redeemedPoints = points.limit(request.getLoyaltyPointsToRedeem());
+        LongUnaryOperator totalAfter = discountCents -> MoneyUtil.toCents(
+                CheckoutTotals.of(result, premium, discountCents, giftCards).finalTotal());
+        long minimumCharge = StripeMinimum.cents(currency);
+        int usablePoints = points.limit(points.maxPoints(), totalAfter, minimumCharge);
+        int redeemedPoints = request.getLoyaltyPointsToRedeem() == null ? 0
+                : points.limit(request.getLoyaltyPointsToRedeem(), totalAfter, minimumCharge);
         CheckoutTotals totals = CheckoutTotals.of(result, premium, points.valueCents(redeemedPoints), giftCards);
 
         boolean creditUsable = rewardsAllowed && "USD".equalsIgnoreCase(currency);
         long creditCents = userId != null ? creditService.getSpendableCents(userId) : 0L;
         if (creditUsable && Boolean.TRUE.equals(request.getUseStoreCredit())) {
-            totals = totals.payWithCredit(creditCents, StripeMinimum.cents(currency));
+            totals = totals.payWithCredit(creditCents, minimumCharge);
         }
         RewardsResponse rewards = userId == null ? null : new RewardsResponse(
                 points.balance(),
-                points.maxPoints(),
-                MoneyUtil.fromCents(points.valueCents(points.maxPoints())),
+                usablePoints,
+                MoneyUtil.fromCents(points.valueCents(usablePoints)),
                 redeemedPoints,
                 MoneyUtil.fromCents(points.valueCents(redeemedPoints)),
                 MoneyUtil.fromCents(creditCents),
