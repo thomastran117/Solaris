@@ -8,12 +8,13 @@ interface CartLineBase {
   lineId: string;
   name: string;
   thumbnailUrl: string | null;
-  /** Unit price when added: display only. The order is re-priced by the server. */
+  /** Unit price the shopper last saw and accepted. The order is priced by the server. */
   price: number;
   currency: string;
   quantity: number;
-  marketplaceId: string;
   companyId: string;
+  /** The server's id: only on account cart lines, once saved. */
+  itemId?: string;
 }
 
 export interface ProductCartLine extends CartLineBase {
@@ -40,7 +41,9 @@ export interface KitCartLine extends CartLineBase {
 
 export type CartLine = ProductCartLine | KitCartLine;
 
-type NewLine = Omit<ProductCartLine, "lineId"> | Omit<KitCartLine, "lineId">;
+export type NewLine =
+  | Omit<ProductCartLine, "lineId">
+  | Omit<KitCartLine, "lineId">;
 
 export interface CartState {
   lines: CartLine[];
@@ -100,6 +103,13 @@ const cartSlice = createSlice({
         line.quantity = clampQuantity(action.payload.quantity);
       }
     },
+    acceptPrice: (
+      state,
+      action: PayloadAction<{ lineId: string; price: number }>
+    ) => {
+      const line = state.lines.find((l) => l.lineId === action.payload.lineId);
+      if (line) line.price = action.payload.price;
+    },
     removeLine: (state, action: PayloadAction<string>) => {
       state.lines = state.lines.filter((l) => l.lineId !== action.payload);
     },
@@ -120,6 +130,7 @@ const cartSlice = createSlice({
 });
 
 export const {
+  acceptPrice,
   addLine,
   setQuantity,
   removeLine,
@@ -132,10 +143,6 @@ export default cartSlice.reducer;
 type WithCart = { cart: CartState };
 
 export const selectCartLines = (s: WithCart) => s.cart.lines;
-export const selectCartHydrated = (s: WithCart) => s.cart.hydrated;
-export const selectCartCount = (s: WithCart) =>
-  s.cart.lines.reduce((n, l) => n + l.quantity, 0);
-
 /** Lines grouped by currency; an order is placed in a single currency. */
 export function groupByCurrency(lines: CartLine[]): Map<string, CartLine[]> {
   const groups = new Map<string, CartLine[]>();

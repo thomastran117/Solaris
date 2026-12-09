@@ -8,9 +8,9 @@ import { kitsApi } from "../api/kits";
 import KitSlotCard from "../components/kit/KitSlotCard";
 import KitPriceSummary from "../components/kit/KitPriceSummary";
 import type { SlotSelectionState } from "../types/kit";
-import { useAppDispatch, useAppSelector } from "../stores/hooks";
-import { addLine, type KitSelection } from "../stores/cartSlice";
-import { selectActiveMarketplaceId } from "../stores/marketplaceSlice";
+import type { KitSelection } from "../stores/cartSlice";
+import { useCart } from "../hooks/useCart";
+import { roundPrice } from "../lib/cart";
 import { useCartDrawer } from "../components/cart/CartDrawer";
 import { useAnims } from "../hooks/useAnims";
 import { kitKeys } from "../api/keys";
@@ -65,12 +65,11 @@ export default function KitPage() {
     });
   }, [kit, selections]);
 
-  const dispatch = useAppDispatch();
-  const marketplaceId = useAppSelector(selectActiveMarketplaceId);
+  const cart = useCart();
   const { openCart } = useCartDrawer();
 
   function addKitToCart() {
-    if (!kit || !marketplaceId) return;
+    if (!kit) return;
     const kitSelections: KitSelection[] = [];
     const summary: string[] = [];
     let unitPrice = 0;
@@ -91,22 +90,19 @@ export default function KitPage() {
       );
     }
     if (kitSelections.length === 0) return;
-    dispatch(
-      addLine({
-        kind: "kit",
-        kitId: kit.id,
-        selections: kitSelections,
-        summary: summary.join(" · "),
-        name: kit.name,
-        thumbnailUrl: kit.thumbnailUrl,
-        // Estimate from the configured choices; the order is priced server-side.
-        price: unitPrice,
-        currency: kit.currency.toUpperCase(),
-        quantity: 1,
-        marketplaceId,
-        companyId: kit.companyId,
-      })
-    );
+    cart.add({
+      kind: "kit",
+      kitId: kit.id,
+      selections: kitSelections,
+      summary: summary.join(" · "),
+      name: kit.name,
+      thumbnailUrl: kit.thumbnailUrl,
+      // From the configured choices; the quote and the order are priced server-side.
+      price: roundPrice(unitPrice),
+      currency: kit.currency.toUpperCase(),
+      quantity: 1,
+      companyId: kit.companyId,
+    });
     openCart();
   }
 

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { isAxiosError } from "axios";
 import { useParams, useRouter } from "next/navigation";
-import { useSelector, useDispatch } from "react-redux";
+import { useSelector } from "react-redux";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import {
@@ -27,11 +27,11 @@ import SaveToListModal from "../components/savedlist/SaveToListModal";
 import ReviewsSection from "../components/reviews/ReviewsSection";
 import QASection from "../components/qa/QASection";
 import ReportModal from "../components/report/ReportModal";
-import type { RootState, AppDispatch } from "../stores";
+import type { RootState } from "../stores";
 import { selectActiveMarketplaceId } from "../stores/marketplaceSlice";
 import type { StockNotification } from "../types/notifications";
 import type { PriceWatcher } from "../types/priceWatchers";
-import { addLine } from "../stores/cartSlice";
+import { useCart } from "../hooks/useCart";
 import { useCartDrawer } from "../components/cart/CartDrawer";
 import { formatCalendarDate } from "../lib/format";
 import { productKeys } from "../api/keys";
@@ -64,7 +64,7 @@ export default function ProductPage() {
 
   const marketplaceId = useSelector(selectActiveMarketplaceId);
   const accessToken = useSelector((s: RootState) => s.auth.accessToken);
-  const dispatch = useDispatch<AppDispatch>();
+  const cart = useCart();
 
   // ?variant= keeps the choice across refresh and in shared links.
   const [variantParam, setVariantParam] = useUrlSearchParam("variant");
@@ -216,7 +216,7 @@ export default function ProductPage() {
   }
 
   function handleAddToCart() {
-    if (!product || !marketplaceId) return;
+    if (!product) return;
     // Defence in depth: the button is disabled in both cases.
     if (needsVariant) return;
     if (selectedVariant && !isVariantAvailable(selectedVariant)) return;
@@ -229,22 +229,19 @@ export default function ProductPage() {
           .filter(Boolean)
           .join(" / ") || null
       : null;
-    dispatch(
-      addLine({
-        kind: "product",
-        productId: product.id,
-        variantId: selectedVariantId,
-        name: product.name,
-        variantLabel,
-        price: selectedVariant?.price ?? product.price,
-        currency: product.currency?.toUpperCase() ?? "USD",
-        quantity: 1,
-        thumbnailUrl:
-          product.thumbnailUrl ?? product.images?.[0]?.imageUrl ?? null,
-        marketplaceId,
-        companyId: product.companyId,
-      })
-    );
+    cart.add({
+      kind: "product",
+      productId: product.id,
+      variantId: selectedVariantId,
+      name: product.name,
+      variantLabel,
+      price: selectedVariant?.price ?? product.price,
+      currency: product.currency?.toUpperCase() ?? "USD",
+      quantity: 1,
+      thumbnailUrl:
+        product.thumbnailUrl ?? product.images?.[0]?.imageUrl ?? null,
+      companyId: product.companyId,
+    });
     openCart();
   }
 

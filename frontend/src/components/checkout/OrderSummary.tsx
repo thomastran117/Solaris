@@ -3,12 +3,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Package } from "lucide-react";
 import { pricingApi } from "../../api/pricing";
-import { cartSubtotal, lineTotal, type CartLine } from "../../stores/cartSlice";
+import { cartSubtotal, type CartLine } from "../../stores/cartSlice";
 import {
+  blockedLines,
+  currentLineIssues,
+  isBlocking,
+  issueMessage,
   toQuoteItems,
-  currentUnavailableLines,
-  unavailableMessage,
 } from "../../lib/checkout";
+import { cn } from "../../lib/cn";
 import { formatMoney } from "../../lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/Card";
 import { Skeleton } from "../ui/Skeleton";
@@ -21,8 +24,7 @@ interface Destination {
 
 /**
  * Server-priced preview of the lines (POST /pricing/quote): promotions, coupon
- * and, once a destination is known, tax. Kit lines aren't quotable, so their
- * configured price is added as an estimate. The order is re-priced on creation.
+ * and, once a destination is known, tax. The order is re-priced on creation.
  */
 export function useCartQuote(
   lines: CartLine[],
@@ -105,15 +107,10 @@ export function OrderSummary({
   footnote?: string;
 }) {
   const quote = useCartQuote(lines, currency, couponCode, destination);
-  const kitLines = lines.filter((l) => l.kind === "kit");
-  const kitEstimate = cartSubtotal(kitLines);
-  const productSubtotal = cartSubtotal(
-    lines.filter((l) => l.kind === "product")
-  );
   const q = quote.data;
-  const unavailable = currentUnavailableLines(lines, quote);
+  const issues = currentLineIssues(lines, quote);
+  const blocked = blockedLines(lines, issues);
   const money = (n: number) => formatMoney(n, currency);
-  const total = (q ? q.finalTotal : productSubtotal) + kitEstimate;
 
   return (
     <Card>
@@ -121,67 +118,73 @@ export function OrderSummary({
         <CardTitle>Order summary</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        {unavailable.size > 0 && (
+        {blocked.length > 0 && (
           <p
             role="alert"
             className="rounded-md border border-danger/30 bg-danger-subtle px-3 py-2 text-xs font-medium text-danger"
           >
-            {unavailable.size === 1
-              ? "An item in your cart can't be ordered right now."
-              : `${unavailable.size} items in your cart can't be ordered right now.`}
+            {blocked.length === 1
+              ? "An item in your cart needs your attention."
+              : `${blocked.length} items in your cart need your attention.`}
           </p>
         )}
         {showLines && (
           <ul className="divide-y text-sm">
-            {lines.map((line) => (
-              <li key={line.lineId} className="flex items-center gap-3 py-3">
-                <span className="relative size-12 shrink-0 overflow-hidden rounded-md border bg-muted">
-                  {line.thumbnailUrl ? (
-                    <img
-                      src={line.thumbnailUrl}
-                      alt=""
-                      className="size-full object-cover"
-                    />
-                  ) : (
-                    <Package
-                      className="m-auto mt-3 size-5 text-muted-foreground"
-                      aria-hidden
-                    />
-                  )}
-                  <span className="absolute -right-1 -top-1 flex size-5 items-center justify-center rounded-full bg-foreground text-[10px] font-semibold text-background">
-                    {line.quantity}
-                  </span>
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="line-clamp-1 font-medium text-foreground">
-                    {line.name}
-                  </span>
-                  {line.kind === "kit" ? (
-                    <span className="line-clamp-1 text-xs text-muted-foreground">
-                      Kit · estimated
+            {lines.map((line) => {
+              const issue = issues.get(line.lineId);
+              const detail =
+                line.kind === "product" ? line.variantLabel : line.summary;
+              return (
+                <li key={line.lineId} className="flex items-center gap-3 py-3">
+                  <span className="relative size-12 shrink-0 overflow-hidden rounded-md border bg-muted">
+                    {line.thumbnailUrl ? (
+                      <img
+                        src={line.thumbnailUrl}
+                        alt=""
+                        className="size-full object-cover"
+                      />
+                    ) : (
+                      <Package
+                        className="m-auto mt-3 size-5 text-muted-foreground"
+                        aria-hidden
+                      />
+                    )}
+                    <span className="absolute -right-1 -top-1 flex size-5 items-center justify-center rounded-full bg-foreground text-[10px] font-semibold text-background">
+                      {line.quantity}
                     </span>
-                  ) : (
-                    line.variantLabel && (
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="line-clamp-1 font-medium text-foreground">
+                      {line.name}
+                    </span>
+                    {detail && (
                       <span className="line-clamp-1 text-xs text-muted-foreground">
-                        {line.variantLabel}
+                        {detail}
                       </span>
-                    )
-                  )}
-                  {unavailable.has(line.lineId) && (
-                    <span className="block text-xs font-medium text-danger">
-                      {unavailableMessage(unavailable.get(line.lineId)!)}
-                    </span>
-                  )}
-                </span>
-                <span className="tabular-nums text-foreground">
-                  {money(lineTotal(line))}
-                </span>
-              </li>
-            ))}
+                    )}
+                    {issue && (
+                      <span
+                        className={cn(
+                          "block text-xs font-medium",
+                          isBlocking(line, issue)
+                            ? "text-danger"
+                            : "text-success"
+                        )}
+                      >
+                        {issueMessage(line, issue)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="tabular-nums text-foreground">
+                    {money((issue?.unitPrice ?? line.price) * line.quantity)}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         )}
 
-        {quote.isPending && toQuoteItems(lines).length > 0 ? (
+        {quote.isPending && lines.length > 0 ? (
           <div className="space-y-2" aria-busy>
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-2/3" />
@@ -191,7 +194,7 @@ export function OrderSummary({
           <dl className="space-y-2 border-t pt-4 text-sm">
             <Row
               label="Subtotal"
-              value={money((q?.subtotal ?? productSubtotal) + kitEstimate)}
+              value={money(q?.subtotal ?? cartSubtotal(lines))}
               muted
             />
             {!!q?.promotionSavings && (
@@ -223,7 +226,11 @@ export function OrderSummary({
               <Row label="Estimated tax" value={money(q.taxAmount)} muted />
             )}
             <div className="border-t pt-2">
-              <Row label="Estimated total" value={money(total)} strong />
+              <Row
+                label="Estimated total"
+                value={money(q?.finalTotal ?? cartSubtotal(lines))}
+                strong
+              />
             </div>
           </dl>
         )}
@@ -239,11 +246,6 @@ export function OrderSummary({
             {w}
           </p>
         ))}
-        {kitLines.length > 0 && (
-          <p className="text-xs text-muted-foreground">
-            Kit prices are estimates until the order is placed.
-          </p>
-        )}
         {footnote && (
           <p className="text-xs text-muted-foreground">{footnote}</p>
         )}

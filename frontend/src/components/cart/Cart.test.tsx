@@ -19,7 +19,6 @@ const stored: ProductCartLine[] = [
     price: 199.99,
     currency: "USD",
     quantity: 2,
-    marketplaceId: "mp",
     companyId: "c1",
   },
 ];

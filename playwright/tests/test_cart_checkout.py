@@ -68,6 +68,13 @@ async def test_checkout_places_the_order_with_an_idempotency_key(context, base_u
     # CI has no Stripe key, so the payment step says so instead of failing.
     await expect(page.get_by_text("Payments aren't configured")).to_be_visible()
 
+    # The cart from before signing in was merged into the account and is gone from this device.
+    merged = _logged("/api/cart/merge")[-1]
+    assert merged["body"]["items"] == [
+        {"productId": PRODUCT_ID, "variantId": None, "quantity": 1, "unitPrice": 199.99}
+    ]
+    assert await page.evaluate("localStorage.getItem('shopwave.cart.v1')") is None
+
     request = _logged("/api/orders")[-1]
     assert re.fullmatch(r"[0-9a-f-]{36}", request["idempotencyKey"] or "")
     assert request["body"]["shipCountry"] == "US"
