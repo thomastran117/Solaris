@@ -94,6 +94,25 @@ Once an order can be paid or is under review, its lines leave the cart. If the p
 
 An order that costs nothing becomes `PAID` without Stripe. Free-shipping promotions reduce the shipping price, and shipping is taxed where the tax rate says so. Orders without a rate, such as B2B quotes, still choose one through `/orders/{id}/shipping-rates`.
 
+### Receipts and payment status
+
+The receipt is sent once, after payment. `markPaid` queues it in `order_email_outbox` in the same transaction, unique per order and type, so a repeated payment event cannot send it twice. `OrderEmailRelay` hands queued rows to Kafka every 5 seconds and marks them sent only once Kafka accepts them; otherwise it backs off up to an hour and tries again. If the relay's transaction rolls back after Kafka took a message, the receipt is published again; each copy carries the same delivery key (`order-email:<orderId>:RECEIPT`), and `EmailKafkaConsumer` sends each key once (remembered in Redis for 7 days). Events without a key are deduplicated by Kafka offset. A failed send releases its claim, so the listener's retry still sends it. A guest's receipt carries a new order link, made when it is sent, so the queue holds no secrets. Renewal orders are queued when they are created, because Stripe has already been paid.
+
+`GET /orders/{id}/payment-status` (and `GET /guest/orders/{id}/payment-status` with the order token) tells the confirmation page what happened. Only the buyer can ask, and it is limited to 60 calls a minute:
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Waiting for payment, or for the payment form to be set up |
+| `PROCESSING` | Stripe is still deciding. Show no payment form |
+| `SUCCEEDED` | Paid. If Stripe has collected the money but the webhook has not arrived, the payment is recorded first |
+| `FAILED_RETRYABLE` | The last attempt was declined. The buyer may try again until `holdExpiresAt` |
+| `EXPIRED` | The hold ended without payment |
+| `FAILED`, `CANCELLED`, `REFUNDED` | Closed. Nothing is charged, or the charge was refunded |
+| `REFUND_PENDING` | A cancelled or failed order with a `PAYMENT_REFUND` compensation that has not completed: the money is still on its way back. `REFUNDED` is reported only once every refund row is `COMPLETED` |
+| `UNDER_REVIEW` | A security check is under way and nothing has been charged |
+
+`receipt` is `NONE` before payment, then `PENDING`, then `SENT` (accepted by Kafka).
+
 ### Guest orders
 
 Buyers can order without an account; [ADR 0002](decisions/0002-guest-checkout-identity.md) explains the design. Each guest order has its own `users` row (`guest = true`), and the address to write to is in `orders.contact_email`. Use `Order.notificationEmail()` for emails about an order.

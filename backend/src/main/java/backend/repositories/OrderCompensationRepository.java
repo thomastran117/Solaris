@@ -18,6 +18,8 @@ public interface OrderCompensationRepository extends JpaRepository<OrderCompensa
     List<OrderCompensation> findAllByStatusInAndAttemptsLessThan(
             java.util.Collection<CompensationStatus> statuses, int maxAttempts);
     boolean existsByOrderIdAndType(java.util.UUID orderId, backend.models.enums.CompensationType type);
+    boolean existsByOrderIdAndTypeAndStatusNot(
+            java.util.UUID orderId, backend.models.enums.CompensationType type, CompensationStatus status);
 
     /**
      * Atomically claims a queued or failed compensation row. Returns 1 if this caller

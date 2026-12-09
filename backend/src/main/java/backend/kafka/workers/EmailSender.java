@@ -50,7 +50,7 @@ public class EmailSender {
             case EmailEvent.DeviceVerificationEmail e ->
                 sendDeviceVerificationEmail(e.toEmail(), e.token(), e.browser(), e.os(), e.ip());
             case EmailEvent.OrderReceiptEmail e ->
-                sendOrderReceiptEmail(e.toEmail(), e.firstName(), e.order());
+                sendOrderReceiptEmail(e.toEmail(), e.firstName(), e.order(), e.guestOrderToken());
             case EmailEvent.LowStockAlertEmail e ->
                 sendLowStockAlertEmail(e.toEmail(), e.firstName(), e.productId(), e.productName(),
                         e.variantId(), e.variantSku(), e.currentStock(), e.threshold(), e.outOfStock());
@@ -252,8 +252,12 @@ public class EmailSender {
         sendMimeMessage(toEmail, "Verify new device — ShopWave", htmlBody);
     }
 
-    private void sendOrderReceiptEmail(String toEmail, String firstName, OrderResponse order) {
-        String htmlBody = buildOrderReceiptHtml(toEmail, firstName, order);
+    private void sendOrderReceiptEmail(String toEmail, String firstName, OrderResponse order, String guestOrderToken) {
+        // A guest has no account to find the order in. Fragment, not query: the token never reaches
+        // the frontend server or its logs.
+        String guestOrderUrl = guestOrderToken == null ? null
+                : env.getEmail().getVerificationBaseUrl() + "/guest/orders/" + order.getId() + "#token=" + guestOrderToken;
+        String htmlBody = buildOrderReceiptHtml(toEmail, firstName, order, guestOrderUrl);
         sendMimeMessage(toEmail, "Your ShopWave order #" + order.getId() + " — Receipt", htmlBody);
     }
 
@@ -754,7 +758,7 @@ public class EmailSender {
                 wrapInShell("Announcement", body));
     }
 
-    private String buildOrderReceiptHtml(String email, String firstName, OrderResponse order) {
+    private String buildOrderReceiptHtml(String email, String firstName, OrderResponse order, String guestOrderUrl) {
         String greeting = (firstName != null && !firstName.isBlank()) ? firstName : email;
         String dateStr = order.getCreatedAt() != null
                 ? DateTimeFormatter.ofPattern("MMMM d, yyyy")
@@ -872,6 +876,7 @@ public class EmailSender {
                 currency, order.getTotalAmount()
             );
 
+        if (guestOrderUrl != null) body += primaryButton(guestOrderUrl, "View my order");
         return wrapInShell("Order Receipt", body);
     }
 
