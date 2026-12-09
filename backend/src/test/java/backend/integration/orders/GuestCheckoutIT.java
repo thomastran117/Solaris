@@ -252,6 +252,23 @@ class GuestCheckoutIT extends AbstractIntegrationIT {
         }
     }
 
+    /** Card testing must add up across a guest's orders, as it does across an account's. */
+    @Test
+    void failedPaymentsCountAgainstTheContactEmailAndAddress() throws Exception {
+        UUID orderId = orderId(created(place(EMAIL, key(), body())));
+        String intentId = orderRepository.findById(orderId).orElseThrow().getPaymentIntentId();
+        when(paymentService.constructWebhookEvent(anyString(), anyString())).thenReturn(new WebhookEvent(
+                "evt_" + UUID.randomUUID(), "payment_intent.payment_failed", intentId, "payment_intent", Map.of()));
+
+        mockMvc.perform(post("/orders/webhook/stripe").header("Stripe-Signature", "sig")
+                .contentType("application/json").content("{}"));
+
+        Map<String, Object> attempt = jdbcTemplate.queryForMap(
+                "select user_id, ip from failed_payment_attempts where order_id = ?", orderId);
+        assertEquals(GuestUsers.riskSubject(EMAIL), attempt.get("user_id"));
+        assertEquals("127.0.0.1", attempt.get("ip"));
+    }
+
     @Test
     void payingEarnsNoPoints() throws Exception {
         LoyaltyPolicy policy = new LoyaltyPolicy();
