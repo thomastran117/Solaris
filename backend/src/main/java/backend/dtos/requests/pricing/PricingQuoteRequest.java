@@ -1,8 +1,10 @@
 package backend.dtos.requests.pricing;
 
 import backend.annotations.safeIdentifier.SafeIdentifier;
+import backend.dtos.requests.order.CreateOrderRequest.KitSelectionRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Pattern;
@@ -14,11 +16,12 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Stateless quote request. Server-authoritative pricing: the caller sends only
- * (productId, variantId?, quantity) per product line or (bundleId, quantity) per bundle line.
- * Exactly one of productId / bundleId must be set on each item.
+ * (productId, variantId?, quantity) per product line, (bundleId, quantity) per bundle line or
+ * (kitId, kitSelections, quantity) per kit line.
  */
 @Getter
 @Setter
@@ -26,6 +29,7 @@ import java.util.UUID;
 public class PricingQuoteRequest {
 
     @NotEmpty(message = "items must contain at least one line")
+    @Size(max = 200, message = "items must contain at most 200 lines")
     @Valid
     private List<Item> items;
 
@@ -53,21 +57,33 @@ public class PricingQuoteRequest {
     @Setter
     @NoArgsConstructor
     public static class Item {
-        /** Present for product lines; null for bundle lines. */
+        /** Set for product lines only. */
         private UUID productId;
 
         /** Optional — when set, overrides product-level price. Only valid when productId is set. */
         private UUID variantId;
 
-        /** Present for bundle lines; null for product lines. */
+        /** Set for bundle lines only. */
         private UUID bundleId;
 
+        /** Set for kit lines only. */
+        private UUID kitId;
+
+        /** The buyer's choice per kit slot. Only used when kitId is set. */
+        @Valid
+        @Size(max = 100, message = "kitSelections must contain at most 100 entries")
+        private List<KitSelectionRequest> kitSelections;
+
+        /** Unit price the buyer last saw. Only used to report a change, never to price the line. */
+        private BigDecimal expectedUnitPrice;
+
         @Min(value = 1, message = "quantity must be >= 1")
+        @Max(value = 999, message = "quantity must be <= 999")
         private int quantity;
 
-        @AssertTrue(message = "exactly one of productId or bundleId must be provided")
+        @AssertTrue(message = "exactly one of productId, bundleId or kitId must be provided")
         public boolean isLineTypeValid() {
-            return (productId != null) != (bundleId != null);
+            return Stream.of(productId != null, bundleId != null, kitId != null).filter(set -> set).count() == 1;
         }
     }
 }

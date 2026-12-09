@@ -95,4 +95,14 @@ class MoneyUtilTest {
             assertEquals(cents, MoneyUtil.toCents(MoneyUtil.fromCents(cents)));
         }
     }
+
+    @org.junit.jupiter.api.Test
+    void isCentCurrency_rejectsCurrenciesWithoutHundredths() {
+        for (String code : new String[]{"USD", "usd", "EUR", "CAD"}) {
+            org.junit.jupiter.api.Assertions.assertTrue(MoneyUtil.isCentCurrency(code), code);
+        }
+        for (String code : new String[]{null, "JPY", "KWD", "MGA", "XXX", "ZZZ", ""}) {
+            org.junit.jupiter.api.Assertions.assertFalse(MoneyUtil.isCentCurrency(code), code);
+        }
+    }
 }

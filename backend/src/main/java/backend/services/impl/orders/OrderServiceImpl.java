@@ -73,8 +73,6 @@ import backend.models.enums.RiskAction;
 import backend.models.enums.RiskAssessmentKind;
 import backend.models.enums.RiskMode;
 import backend.models.enums.RiskReviewStatus;
-import backend.models.core.KitSlot;
-import backend.models.core.KitSlotChoice;
 import backend.models.core.OrderKitSelection;
 import backend.models.core.ProductKit;
 import backend.repositories.BundleRepository;
@@ -151,6 +149,8 @@ import backend.http.ClientRequestContext;
 import backend.services.pricing.AppliedPromotion;
 import backend.services.pricing.CartContext;
 import backend.services.pricing.CartLine;
+import backend.services.pricing.CheckoutTotals;
+import backend.services.pricing.KitPricing;
 import backend.services.pricing.LineBreakdown;
 import backend.services.pricing.PricingResult;
 import backend.services.pricing.ResolvedTaxRate;
@@ -608,6 +608,11 @@ public class OrderServiceImpl implements OrderService {
             }
         }
 
+        String currency = request.getCurrency() != null ? request.getCurrency().toLowerCase() : "usd";
+        if (!MoneyUtil.isCentCurrency(currency)) {
+            throw new BadRequestException("Currency " + currency.toUpperCase() + " is not supported");
+        }
+
         // Resolve fulfillment method and validate address/location before acquiring stock locks
         FulfillmentMethod fulfillmentMethod = request.getFulfillmentMethod() != null
                 ? request.getFulfillmentMethod() : FulfillmentMethod.DELIVERY;
@@ -654,6 +659,7 @@ public class OrderServiceImpl implements OrderService {
             if (bundle.getStatus() != backend.models.enums.ProductStatus.ACTIVE || !bundle.isListed()) {
                 throw new BadRequestException("Bundle '" + bundle.getName() + "' is not available for purchase");
             }
+            requireCurrency(bundle.getCurrency(), currency, bundle.getName());
             resolvedBundles.put(bundleId, bundle);
         }
 
@@ -667,6 +673,7 @@ public class OrderServiceImpl implements OrderService {
             if (kit.getStatus() != backend.models.enums.ProductStatus.ACTIVE || !kit.isListed()) {
                 throw new BadRequestException("Kit '" + kit.getName() + "' is not available for purchase");
             }
+            requireCurrency(kit.getCurrency(), currency, kit.getName());
             resolvedKits.put(kitId, kit);
         }
 
@@ -745,6 +752,7 @@ public class OrderServiceImpl implements OrderService {
                 if (!product.isPurchasable()) {
                     throw new BadRequestException("Product '" + product.getName() + "' is not available for purchase");
                 }
+                requireCurrency(product.getCurrency(), currency, product.getName());
                 boolean hasVariants = variantRepository.existsByProductId(product.getId());
                 List<UUID> requestedVariantsForProduct = lineQuantities.keySet().stream()
                         .filter(k -> k.productId().equals(product.getId()))
@@ -957,10 +965,8 @@ public class OrderServiceImpl implements OrderService {
             for (CreateOrderRequest.OrderItemRequest req : kitItemRequests) {
                 ProductKit kit = resolvedKits.get(req.getKitId());
                 int kitQty = req.getQuantity();
-                List<CreateOrderRequest.KitSelectionRequest> selections =
-                        req.getKitSelections() != null ? req.getKitSelections() : List.of();
-
-                validateKitSelections(kit, selections);
+                KitPricing kitPricing = KitPricing.resolve(kit,
+                        req.getKitSelections() != null ? req.getKitSelections() : List.of());
 
                 OrderItem kitItem = new OrderItem();
                 kitItem.setKit(kit);
@@ -971,48 +977,13 @@ public class OrderServiceImpl implements OrderService {
 
                 List<Object[]> kitDecrProd = new ArrayList<>();
                 List<Object[]> kitDecrVar  = new ArrayList<>();
-                BigDecimal kitLineUnitPrice = BigDecimal.ZERO;
                 List<OrderKitSelection> orderSelections = new ArrayList<>();
 
-                for (CreateOrderRequest.KitSelectionRequest sel : selections) {
-                    KitSlot slot = kit.getSlots().stream()
-                            .filter(s -> s.getId().equals(sel.getSlotId()))
-                            .findFirst()
-                            .orElseThrow(() -> new BadRequestException("Unknown slot id: " + sel.getSlotId()));
+                for (KitPricing.Component component : kitPricing.components()) {
+                    Product selProd = component.product();
+                    ProductVariant selVar = component.variant();
 
-                    KitSlotChoice choice = slot.getChoices().stream()
-                            .filter(c -> c.getProduct().getId().equals(sel.getProductId())
-                                    && Objects.equals(
-                                            c.getVariant() != null ? c.getVariant().getId() : null,
-                                            sel.getVariantId()))
-                            .findFirst()
-                            .orElseThrow(() -> new BadRequestException(
-                                    "Invalid choice for slot '" + slot.getName() + "'"));
-
-                    Product selProd    = choice.getProduct();
-                    // Defensive: the choice's product must belong to the same company as the kit.
-                    // This should always hold if kit setup is correct, but an explicit check
-                    // prevents a misconfigured kit from letting an order reference a foreign product.
-                    if (!selProd.getCompany().getId().equals(kit.getCompany().getId())) {
-                        throw new BadRequestException("Kit configuration error: product '"
-                                + selProd.getName() + "' does not belong to the kit's company");
-                    }
-                    ProductVariant selVar = choice.getVariant();
-
-                    if (selProd.getStatus() != backend.models.enums.ProductStatus.ACTIVE || !selProd.isPurchasable()) {
-                        safeRestoreAll(kitDecrProd, kitDecrVar, Collections.emptyList());
-                        safeRestoreAll(decrementedProducts, decrementedVariants, decrementedLocationStocks);
-                        throw new BadRequestException("Kit '" + kit.getName()
-                                + "' — product '" + selProd.getName() + "' is not available");
-                    }
-                    if (selVar != null && !selVar.isPurchasable()) {
-                        safeRestoreAll(kitDecrProd, kitDecrVar, Collections.emptyList());
-                        safeRestoreAll(decrementedProducts, decrementedVariants, decrementedLocationStocks);
-                        throw new BadRequestException("Kit '" + kit.getName()
-                                + "' — selected variant of '" + selProd.getName() + "' is not available");
-                    }
-
-                    int totalUnits = kitQty * sel.getQuantity();
+                    int totalUnits = kitQty * component.quantity();
                     int updated;
                     if (selVar != null) {
                         updated = variantRepository.decrementStock(selVar.getId(), totalUnits);
@@ -1035,35 +1006,28 @@ public class OrderServiceImpl implements OrderService {
                         purchaseRecords.add(new PurchaseRecord(selProd, selVar, actualStock, actualStock - totalUnits));
                     }
 
-                    BigDecimal base = selVar != null ? selVar.getPrice() : selProd.getPrice();
-                    BigDecimal delta = choice.getPriceDelta() != null ? choice.getPriceDelta() : BigDecimal.ZERO;
-                    BigDecimal effectiveUnit = base.add(delta);
-                    kitLineUnitPrice = kitLineUnitPrice.add(effectiveUnit.multiply(BigDecimal.valueOf(sel.getQuantity())));
-
                     String variantTitle = selVar != null ? buildVariantTitle(selVar) : null;
                     OrderKitSelection oks = new OrderKitSelection();
                     oks.setOrderItem(kitItem);
-                    oks.setSlot(slot);
-                    oks.setSlotName(slot.getName());
+                    oks.setSlot(component.slot());
+                    oks.setSlotName(component.slot().getName());
                     oks.setProduct(selProd);
                     oks.setProductName(selProd.getName());
                     oks.setVariant(selVar);
                     oks.setVariantTitle(variantTitle);
                     oks.setVariantSku(selVar != null ? selVar.getSku() : null);
-                    oks.setQuantity(sel.getQuantity());
-                    oks.setUnitPrice(effectiveUnit);
+                    oks.setQuantity(component.quantity());
+                    oks.setUnitPrice(component.unitPrice());
                     orderSelections.add(oks);
                 }
 
                 decrementedProducts.addAll(kitDecrProd);
                 decrementedVariants.addAll(kitDecrVar);
 
-                kitItem.setUnitPrice(kitLineUnitPrice);
+                kitItem.setUnitPrice(kitPricing.unitPrice());
                 kitItem.setKitSelections(orderSelections);
                 orderItems.add(kitItem);
             }
-
-            String currency = request.getCurrency() != null ? request.getCurrency().toLowerCase() : "usd";
 
             // --- Build cart lines for the pricing engine (products + bundles).
             List<CartLine> cartLines = new ArrayList<>();
@@ -1081,7 +1045,8 @@ public class OrderServiceImpl implements OrderService {
                             item.getQuantity(),
                             basePrice,
                             item.getProduct().getCompany().getId(),
-                            null));
+                            null,
+                            item.getProduct().getMarketplaceId()));
                     itemsInLineOrder.add(item);
                 } else if (item.getBundle() != null) {
                     cartLines.add(new CartLine(
@@ -1205,7 +1170,6 @@ public class OrderServiceImpl implements OrderService {
 
             BigDecimal couponDiscountAmount = pricing.couponSavings();
             BigDecimal promotionSavings = pricing.promotionSavings();
-            BigDecimal finalTotal = pricing.finalTotal();
 
             // --- Loyalty point redemption: pre-validate and compute discount before Stripe charge ---
             // The actual atomic deduction is deferred until after the order entity is saved (orderId needed).
@@ -1224,24 +1188,12 @@ public class OrderServiceImpl implements OrderService {
                     throw new BadRequestException("Cannot redeem loyalty points: " + quote.getInvalidReason());
                 }
                 loyaltyDiscountCents = quote.getDiscountCents();
-                finalTotal = finalTotal.subtract(BigDecimal.valueOf(loyaltyDiscountCents).movePointLeft(2))
-                        .max(BigDecimal.ZERO);
             }
 
-            // --- Premium discount: 5% off the order goods for Premium subscribers. Computed on the
-            //     pre-tax amount so the member discount never erodes collected sales tax (booked tax
-            //     would otherwise exceed what the customer paid). Tax stays fully in finalTotal. ---
-            long premiumDiscountCents = 0L;
-            if (user.getTier() == backend.models.enums.UserTier.PREMIUM) {
-                BigDecimal premiumBase = finalTotal
-                        .subtract(pricing.taxAmount() == null ? BigDecimal.ZERO : pricing.taxAmount())
-                        .max(BigDecimal.ZERO);
-                premiumDiscountCents = premiumBase.multiply(new BigDecimal("0.05"))
-                        .setScale(0, RoundingMode.HALF_UP)
-                        .longValue();
-                finalTotal = finalTotal.subtract(BigDecimal.valueOf(premiumDiscountCents).movePointLeft(2))
-                        .max(BigDecimal.ZERO);
-            }
+            CheckoutTotals totals = CheckoutTotals.of(pricing,
+                    user.getTier() == backend.models.enums.UserTier.PREMIUM, loyaltyDiscountCents);
+            BigDecimal finalTotal = totals.finalTotal();
+            long premiumDiscountCents = totals.premiumDiscountCents();
 
             long amountInCents = finalTotal.multiply(BigDecimal.valueOf(100))
                     .setScale(0, RoundingMode.HALF_UP)
@@ -3536,36 +3488,13 @@ public class OrderServiceImpl implements OrderService {
         );
     }
 
-    private void validateKitSelections(ProductKit kit, List<CreateOrderRequest.KitSelectionRequest> selections) {
-        Map<UUID, CreateOrderRequest.KitSelectionRequest> bySlot = new HashMap<>();
-        for (CreateOrderRequest.KitSelectionRequest sel : selections) {
-            if (bySlot.put(sel.getSlotId(), sel) != null) {
-                throw new BadRequestException("Duplicate slot selection for slot id: " + sel.getSlotId());
-            }
-        }
-        for (KitSlot slot : kit.getSlots()) {
-            CreateOrderRequest.KitSelectionRequest sel = bySlot.get(slot.getId());
-            if (sel == null) {
-                if (slot.isRequired()) {
-                    throw new BadRequestException("Kit '" + kit.getName()
-                            + "' requires a selection for slot '" + slot.getName() + "'");
-                }
-                continue;
-            }
-            if (sel.getQuantity() < slot.getMinQty() || sel.getQuantity() > slot.getMaxQty()) {
-                throw new BadRequestException("Slot '" + slot.getName() + "' quantity must be between "
-                        + slot.getMinQty() + " and " + slot.getMaxQty());
-            }
-        }
-        // Ensure no unknown slot IDs were supplied
-        Set<UUID> kitSlotIds = kit.getSlots().stream().map(KitSlot::getId).collect(Collectors.toSet());
-        for (UUID slotId : bySlot.keySet()) {
-            if (!kitSlotIds.contains(slotId)) {
-                throw new BadRequestException("Unrecognised slot id in kit '" + kit.getName() + "': " + slotId);
-            }
+    /** Prices are never converted, so charging them in another currency would change what they are worth. */
+    private static void requireCurrency(String itemCurrency, String orderCurrency, String itemName) {
+        if (!orderCurrency.equalsIgnoreCase(itemCurrency)) {
+            throw new BadRequestException("'" + itemName + "' is sold in " + itemCurrency
+                    + " and cannot be ordered in " + orderCurrency.toUpperCase());
         }
     }
-
 
     // -------------------------------------------------------------------------
     // Fulfillment transitions (merchant-facing)

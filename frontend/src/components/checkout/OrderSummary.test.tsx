@@ -53,6 +53,15 @@ function quote(availability: PricingQuote["availability"]): PricingQuote {
 beforeEach(() => vi.clearAllMocks());
 
 describe("OrderSummary availability", () => {
+  it("shows the Premium member discount", async () => {
+    mockQuote.mockResolvedValue({
+      data: { ...quote([]), premiumDiscount: 2, finalTotal: 38 },
+    } as Awaited<ReturnType<typeof pricingApi.quote>>);
+    renderWithProviders(<OrderSummary currency="USD" lines={[line({})]} />);
+    expect(await screen.findByText("Premium discount")).toBeInTheDocument();
+    expect(screen.getByText("−$2.00")).toBeInTheDocument();
+  });
+
   it("flags the cart line the quote reports as out of stock", async () => {
     mockQuote.mockResolvedValue({
       data: quote([

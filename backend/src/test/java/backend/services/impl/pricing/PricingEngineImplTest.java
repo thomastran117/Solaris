@@ -528,6 +528,31 @@ class PricingEngineImplTest {
         return c;
     }
 
+    // -------------------- coupon scope --------------------
+
+    @Test
+    void coupon_coversOnlyLinesOfItsCompanyOrMarketplace() {
+        UUID other = TestIds.uuid(900);
+        CartLine own = new CartLine(0, TestIds.uuid(1), null, 1, bd("10.00"), COMPANY_ID, null);
+        CartLine listed = new CartLine(1, TestIds.uuid(2), null, 1, bd("20.00"), other, null, COMPANY_ID);
+        CartLine foreign = new CartLine(2, TestIds.uuid(3), null, 1, bd("40.00"), other, null);
+
+        PricingResult r = engine.compute(context(List.of(own, listed, foreign), null, Set.of()), List.of(),
+                coupon("HALF", DiscountType.PERCENTAGE, "50", "30.00"));
+        assertEquals(bd("15.00"), r.couponSavings());
+        assertEquals(bd("0.00"), r.lines().get(2).savings());
+        assertEquals(bd("55.00"), r.finalTotal());
+
+        PricingResult belowMinimum = engine.compute(context(List.of(own, foreign), null, Set.of()), List.of(),
+                coupon("HALF", DiscountType.PERCENTAGE, "50", "30.00"));
+        assertEquals(bd("0.00"), belowMinimum.couponSavings());
+
+        PricingResult notCovered = engine.compute(context(List.of(foreign), null, Set.of()), List.of(),
+                coupon("HALF", DiscountType.PERCENTAGE, "50", null));
+        assertEquals(bd("40.00"), notCovered.finalTotal());
+        assertTrue(notCovered.warnings().get(0).startsWith("Coupon"));
+    }
+
     // -------------------- bundle-scoped rule tests --------------------
 
     @Test

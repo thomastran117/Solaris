@@ -4,7 +4,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Currency;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Central money conversion between a {@link BigDecimal} major-unit amount (e.g. dollars,
@@ -63,6 +65,22 @@ public final class MoneyUtil {
             allocated = allocated.add(share);
         }
         return out;
+    }
+
+    /**
+     * Whether an amount in this currency can be charged as hundredths, which is how every amount is
+     * sent to Stripe. Zero-decimal currencies (JPY) would be charged 100 times too much.
+     */
+    public static boolean isCentCurrency(String code) {
+        // Stripe treats the ariary as zero-decimal although ISO 4217 gives it two digits.
+        if (code == null || "MGA".equalsIgnoreCase(code)) {
+            return false;
+        }
+        try {
+            return Currency.getInstance(code.toUpperCase(Locale.ROOT)).getDefaultFractionDigits() == 2;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**

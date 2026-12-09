@@ -18,6 +18,8 @@ public record PricingQuoteResponse(
         BigDecimal taxRate,
         BigDecimal taxAmount,
         TaxSource taxSource,
+        /** Premium member discount, already taken off {@code finalTotal}. */
+        BigDecimal premiumDiscount,
         BigDecimal finalTotal,
         String currency,
         List<String> warnings,
