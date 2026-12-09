@@ -105,11 +105,17 @@ public sealed interface EmailEvent
         String ip
     ) implements EmailEvent {}
 
+    /** @param guestOrderToken set for guest orders: the access token for the link in the email */
     record OrderReceiptEmail(
         String toEmail,
         String firstName,
-        OrderResponse order
-    ) implements EmailEvent {}
+        OrderResponse order,
+        String guestOrderToken
+    ) implements EmailEvent {
+        public OrderReceiptEmail(String toEmail, String firstName, OrderResponse order) {
+            this(toEmail, firstName, order, null);
+        }
+    }
 
     record LowStockAlertEmail(
         String toEmail,

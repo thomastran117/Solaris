@@ -121,7 +121,8 @@ class OrderServicePremiumTest {
                 mock(backend.services.intf.cart.CartService.class),
                 mock(backend.services.intf.checkout.CheckoutShippingService.class),
                 mock(backend.services.intf.customers.CustomerCreditService.class),
-                mock(backend.services.intf.giftcards.GiftCardService.class));
+                mock(backend.services.intf.giftcards.GiftCardService.class),
+                mock(backend.repositories.OrderEmailRepository.class));
     }
 
     // ─── item-count gate ─────────────────────────────────────────────────────
