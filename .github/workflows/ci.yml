@@ -105,7 +105,7 @@ jobs:
         include:
           - shard: 1
             name: products-auth
-            tests: ProductSubResourcesIT,ProductIT,InventoryIT,RestockIT,PurchaseOrderIT,InventoryTransferIT,AuthTokenIT,AuthRefreshIT,AuthOAuthIT,AuthAccountRecoveryIT,AuthSignupIT,AuthLoginIT,AuthDeviceIT,MfaIT
+            tests: ProductSubResourcesIT,ProductIT,InventoryIT,RestockIT,PurchaseOrderIT,InventoryTransferIT,AuthTokenIT,AuthRefreshIT,AuthOAuthIT,AuthAccountRecoveryIT,AuthSignupIT,AuthLoginIT,ClientIpIT,AuthDeviceIT,MfaIT
           - shard: 2
             name: products-extra
             tests: BundleIT,ProductQAIT,ProductBatchIT,ReviewIT,PromotionRuleIT,KitIT,PriceWatchIT,UploadIT,PricingIT,GiftCardIT,PremiumIT,UserPreferenceIT
@@ -281,7 +281,7 @@ jobs:
       - name: Start the standalone server
         working-directory: frontend/.next/standalone
         run: |
-          PORT=3000 HOSTNAME=127.0.0.1 nohup node server.js > ../../../next-server.log 2>&1 &
+          PORT=3000 HOSTNAME=127.0.0.1 nohup node --require ../../server/forwarded-for.cjs server.js > ../../../next-server.log 2>&1 &
           for i in $(seq 1 30); do curl -fs http://localhost:3000/healthz && break; sleep 1; done
 
       - name: Run Playwright smoke tests

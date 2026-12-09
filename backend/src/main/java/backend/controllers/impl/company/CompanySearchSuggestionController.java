@@ -1,6 +1,7 @@
 package backend.controllers.impl.company;
 
 import java.util.UUID;
+import backend.http.ClientRequestContext;
 import backend.dtos.responses.search.SearchSuggestionsResponse;
 import backend.exceptions.http.AppHttpException;
 import backend.exceptions.http.BadRequestException;
@@ -47,7 +48,7 @@ public class CompanySearchSuggestionController {
             throw new BadRequestException("Query must be at least 2 characters");
         }
         // Key by IP + companyId so one IP browsing two stores doesn't share a single budget.
-        String rateKey = httpRequest.getRemoteAddr() + ":" + companyId;
+        String rateKey = ClientRequestContext.clientIp(httpRequest) + ":" + companyId;
         rateLimitService.enforce("search:suggest:company", rateKey, SUGGEST_LIMIT, SUGGEST_WINDOW_SECONDS);
         try {
             return ResponseEntity.ok(searchSuggestionService.getCompanySuggestions(companyId, q, limit));

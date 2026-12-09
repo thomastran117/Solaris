@@ -24,6 +24,11 @@ public final class ClientRequestContext {
         return value instanceof ClientInfo info ? info : ClientInfo.UNKNOWN;
     }
 
+    /** The client's address behind our proxies; the connecting address when the filter did not run. */
+    public static String clientIp(HttpServletRequest request) {
+        return request.getAttribute(ATTRIBUTE_KEY) instanceof ClientInfo info ? info.ip() : request.getRemoteAddr();
+    }
+
     public static void store(HttpServletRequest request, ClientInfo info) {
         request.setAttribute(ATTRIBUTE_KEY, info);
     }

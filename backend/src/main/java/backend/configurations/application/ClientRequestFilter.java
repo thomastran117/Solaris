@@ -2,38 +2,24 @@ package backend.configurations.application;
 
 import backend.configurations.environment.EnvironmentSetting;
 import backend.http.ClientInfo;
+import backend.http.ClientIpResolver;
 import backend.http.ClientRequestContext;
 import backend.http.DeviceType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
-import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
 public class ClientRequestFilter extends OncePerRequestFilter {
 
-    private static final Logger log = LoggerFactory.getLogger(ClientRequestFilter.class);
-
     private static final int MAX_UA_LENGTH = 512;
-
-    private static final String[] IP_HEADERS = {
-            "X-Forwarded-For",
-            "X-Real-IP",
-            "Proxy-Client-IP",
-            "WL-Proxy-Client-IP",
-            "HTTP_X_FORWARDED_FOR"
-    };
 
     // ── Device-type patterns ───────────────────────────────────────────
 
@@ -64,10 +50,10 @@ public class ClientRequestFilter extends OncePerRequestFilter {
     private static final Pattern WINDOWS_VERSION = Pattern.compile("Windows NT ([\\d.]+)");
     private static final Pattern MACOS_VERSION   = Pattern.compile("Mac OS X ([\\d_.]+)");
 
-    private final List<String> trustedProxies;
+    private final ClientIpResolver ipResolver;
 
     public ClientRequestFilter(EnvironmentSetting settings) {
-        this.trustedProxies = settings.getProxy().getTrustedProxies();
+        this.ipResolver = new ClientIpResolver(settings.getProxy().getTrustedProxies());
     }
 
     @Override
@@ -80,7 +66,7 @@ public class ClientRequestFilter extends OncePerRequestFilter {
         String ua = sanitizeUa(rawUa);
 
         ClientInfo info = new ClientInfo(
-                resolveIp(request),
+                ipResolver.resolve(request),
                 resolveDeviceType(ua),
                 resolveBrowser(ua),
                 resolveOs(ua),
@@ -92,69 +78,6 @@ public class ClientRequestFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
         } finally {
             ClientRequestContext.clear(request);
-        }
-    }
-
-    // ── IP resolution ──────────────────────────────────────────────────
-
-    private String resolveIp(HttpServletRequest request) {
-        String remoteAddr = request.getRemoteAddr();
-
-        if (isTrustedProxy(remoteAddr)) {
-            for (String header : IP_HEADERS) {
-                String value = request.getHeader(header);
-                if (value != null && !value.isBlank() && !"unknown".equalsIgnoreCase(value)) {
-                    return value.split(",")[0].trim();
-                }
-            }
-        }
-
-        return remoteAddr;
-    }
-
-    private boolean isTrustedProxy(String remoteAddr) {
-        if (trustedProxies.isEmpty()) {
-            return false;
-        }
-        try {
-            InetAddress remote = InetAddress.getByName(remoteAddr);
-            for (String entry : trustedProxies) {
-                if (entry.contains("/")) {
-                    if (matchesCidr(remote, entry)) return true;
-                } else {
-                    if (remote.equals(InetAddress.getByName(entry))) return true;
-                }
-            }
-        } catch (UnknownHostException e) {
-            log.warn("Could not resolve remote address for proxy check: {}", remoteAddr);
-        }
-        return false;
-    }
-
-    private static boolean matchesCidr(InetAddress address, String cidr) {
-        try {
-            String[] parts = cidr.split("/");
-            InetAddress network = InetAddress.getByName(parts[0]);
-            int prefixLength = Integer.parseInt(parts[1]);
-
-            byte[] addrBytes = address.getAddress();
-            byte[] netBytes = network.getAddress();
-            if (addrBytes.length != netBytes.length) return false;
-
-            int fullBytes = prefixLength / 8;
-            int remainingBits = prefixLength % 8;
-
-            for (int i = 0; i < fullBytes; i++) {
-                if (addrBytes[i] != netBytes[i]) return false;
-            }
-            if (remainingBits > 0 && fullBytes < addrBytes.length) {
-                int mask = (0xFF << (8 - remainingBits)) & 0xFF;
-                if ((addrBytes[fullBytes] & mask) != (netBytes[fullBytes] & mask)) return false;
-            }
-            return true;
-        } catch (UnknownHostException | NumberFormatException | ArrayIndexOutOfBoundsException e) {
-            log.warn("Invalid CIDR entry '{}': {}", cidr, e.getMessage());
-            return false;
         }
     }
 
