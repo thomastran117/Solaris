@@ -55,6 +55,9 @@ public interface ReturnRepository extends JpaRepository<Return, java.util.UUID> 
            "WHERE r.id = :returnId AND oi.product.company.id = :companyId")
     Optional<Return> findByIdAndCompanyIdForUpdate(@Param("returnId") java.util.UUID returnId, @Param("companyId") java.util.UUID companyId);
 
+    @Query("SELECT r.order.id FROM Return r WHERE r.id = :returnId")
+    Optional<UUID> findOrderIdById(@Param("returnId") UUID returnId);
+
     /** Refunds attempted on an order so far; numbers the next one for Stripe. */
     long countByOrderIdAndRefundedAmountCentsIsNotNull(UUID orderId);
 

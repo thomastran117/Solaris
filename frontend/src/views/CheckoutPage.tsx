@@ -272,7 +272,7 @@ function DetailsStep() {
       addresses: saved,
       riskVerificationToken: stepUpToken.current,
     });
-    const outcome = await submit(request);
+    const outcome = await submit(request, cart.settled);
     if (!outcome) return;
 
     if (outcome.kind === "stepUp") {
