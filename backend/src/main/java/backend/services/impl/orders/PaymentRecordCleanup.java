@@ -1,5 +1,6 @@
 package backend.services.impl.orders;
 
+import backend.repositories.GuestOrderTokenRepository;
 import backend.repositories.OrderRequestRepository;
 import backend.repositories.StripeWebhookEventRepository;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -8,7 +9,7 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.time.Instant;
 
-/** Deletes idempotency records that can no longer matter. */
+/** Deletes idempotency records and guest order tokens that can no longer matter. */
 @Component
 public class PaymentRecordCleanup {
 
@@ -18,11 +19,14 @@ public class PaymentRecordCleanup {
 
     private final OrderRequestRepository orderRequestRepository;
     private final StripeWebhookEventRepository webhookEventRepository;
+    private final GuestOrderTokenRepository guestTokenRepository;
 
     public PaymentRecordCleanup(OrderRequestRepository orderRequestRepository,
-                                StripeWebhookEventRepository webhookEventRepository) {
+                                StripeWebhookEventRepository webhookEventRepository,
+                                GuestOrderTokenRepository guestTokenRepository) {
         this.orderRequestRepository = orderRequestRepository;
         this.webhookEventRepository = webhookEventRepository;
+        this.guestTokenRepository = guestTokenRepository;
     }
 
     @Scheduled(cron = "0 40 3 * * *")
@@ -30,5 +34,6 @@ public class PaymentRecordCleanup {
         Instant now = Instant.now();
         orderRequestRepository.deleteCreatedBefore(now.minus(ORDER_REQUEST_RETENTION));
         webhookEventRepository.deleteReceivedBefore(now.minus(WEBHOOK_EVENT_RETENTION));
+        guestTokenRepository.deleteExpiredBefore(now);
     }
 }

@@ -337,6 +337,15 @@ public class Order {
     @Column(nullable = true)
     private Long replacementOfOrderId;
 
+    /** Where to write to a guest. Null for orders placed with an account. */
+    @Column(nullable = true, length = 255)
+    private String contactEmail;
+
+    /** The address for emails about this order. */
+    public String notificationEmail() {
+        return contactEmail != null ? contactEmail : user.getEmail();
+    }
+
     /** Amount of store credit applied at checkout, in cents. Zero if no credit was used. */
     @Column(nullable = false)
     private long creditAppliedCents = 0L;

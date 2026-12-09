@@ -703,17 +703,17 @@ class PricingEngineImplTest {
         assertEquals(bd("0.00"), result.finalTotal());
     }
 
-    // -------------------- per-user rule limit — null userId skips repo call --------------------
+    // -------------------- per-user rule limit — no customer, no rule --------------------
 
     @Test
-    void perUserRuleLimit_withNullUserId_ruleStillApplies() {
-        // maxUsesPerUser set but ctx has no userId → short-circuits, repo never called, rule applies
+    void perUserRuleLimit_withNullUserId_ruleIsSkipped() {
+        // A limit per customer cannot be enforced for a guest, so the rule does not apply
         CartContext ctx = context(List.of(line(0, 1, 1, "100.00")), null, Set.of());
         PromotionRule rule = percentageRule("10", null, "ORDER", false, 100);
         rule.setMaxUsesPerUser(1);
         PricingResult result = engine.compute(ctx, List.of(rule), null);
-        assertEquals(bd("10.00"), result.promotionSavings());
-        assertEquals(bd("90.00"), result.finalTotal());
+        assertEquals(bd("0.00"), result.promotionSavings());
+        assertEquals(bd("100.00"), result.finalTotal());
     }
 
     // -------------------- emptyResult with shipping --------------------

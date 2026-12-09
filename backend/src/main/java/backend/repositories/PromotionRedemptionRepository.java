@@ -43,15 +43,16 @@ public interface PromotionRedemptionRepository extends JpaRepository<PromotionRe
 
     /**
      * Aggregates redemption count, total savings, and unique user/order counts for one rule
-     * in the given window. Returns a single row (all zeros if no redemptions match).
+     * in the given window. Guests are not counted as users. Returns a single row (all zeros if no redemptions match).
      */
     @Query(nativeQuery = true, value = """
             SELECT
                 COUNT(pr.id)                         AS redemptionCount,
                 COALESCE(SUM(pr.discount_amount), 0) AS totalSavings,
                 COUNT(DISTINCT pr.order_id)          AS uniqueOrderCount,
-                COUNT(DISTINCT pr.user_id)           AS uniqueUserCount
+                COUNT(DISTINCT pr.user_id) FILTER (WHERE NOT u.guest) AS uniqueUserCount
             FROM promotion_redemptions pr
+            LEFT JOIN users u ON u.id = pr.user_id
             WHERE pr.rule_id = :ruleId
               AND (CAST(:from AS timestamptz) IS NULL OR pr.redeemed_at >= CAST(:from AS timestamptz))
               AND (CAST(:to AS timestamptz)   IS NULL OR pr.redeemed_at <= CAST(:to AS timestamptz))

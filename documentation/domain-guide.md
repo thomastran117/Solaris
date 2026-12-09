@@ -94,6 +94,18 @@ Once an order can be paid or is under review, its lines leave the cart. If the p
 
 An order that costs nothing becomes `PAID` without Stripe. Free-shipping promotions reduce the shipping price, and shipping is taxed where the tax rate says so. Orders without a rate, such as B2B quotes, still choose one through `/orders/{id}/shipping-rates`.
 
+### Guest orders
+
+Buyers can order without an account; [ADR 0002](decisions/0002-guest-checkout-identity.md) explains the design. Each guest order has its own `users` row (`guest = true`), and the address to write to is in `orders.contact_email`. Use `Order.notificationEmail()` for emails about an order.
+
+| Call | Needs |
+|---|---|
+| `POST /guest/orders` | Captcha and an `Idempotency-Key` of at least 16 characters. The body holds `contactEmail`, `captcha`, and the usual `order`. Returns the order and its `accessToken` |
+| `GET /guest/orders/{id}`, `POST …/cancel`, `GET` and `POST …/returns` | The token, in `X-Order-Token` |
+| `POST /guest/orders/resend-link` | Order id, contact email, and captcha. Always `202`; a new link is sent only to the order's own address |
+
+Guests cannot use points, store credit, or coupons and promotions limited per customer, and cannot buy gift cards. They earn no points and get no marketing email.
+
 ### Order idempotency
 
 `POST /orders` accepts an `Idempotency-Key`. `order_requests` stores its hash with a fingerprint of the body, in the transaction that reserves the stock:

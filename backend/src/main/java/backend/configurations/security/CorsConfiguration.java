@@ -28,7 +28,8 @@ public class CorsConfiguration {
             "Content-Type",
             "Accept",
             "X-Requested-With",
-            "Idempotency-Key");
+            "Idempotency-Key",
+            "X-Order-Token");
 
     private final EnvironmentSetting env;
 

@@ -100,6 +100,7 @@ import backend.repositories.InventoryLocationRepository;
 import backend.dtos.shipping.ShippingRate;
 import backend.dtos.shipping.ShippingRateRequest;
 import backend.services.intf.shipping.ShippingRateService;
+import backend.utils.GuestUsers;
 import backend.utils.MoneyUtil;
 import backend.utils.StripeMinimum;
 import backend.repositories.LocationStockRepository;
@@ -458,6 +459,21 @@ public class OrderServiceImpl implements OrderService {
         } else {
             reservation = self().reserveOrder(userId, request);
         }
+        return setUpPayment(userId, reservation);
+    }
+
+    @Override
+    public OrderResponse createGuestOrder(String contactEmail, CreateOrderRequest request, String idempotencyKey) {
+        OrderReservation reservation = self().reserveGuestOrderOnce(contactEmail, request, idempotencyKey);
+        if (reservation == null) {
+            return findGuestOrderForKey(contactEmail, request, idempotencyKey)
+                    .orElseThrow(() -> new ConflictException("Your order could not be placed. Please try again."));
+        }
+        return setUpPayment(reservation.order() != null ? reservation.order().getUser().getId() : null, reservation);
+    }
+
+    /** The part of order creation after the stock is reserved. */
+    private OrderResponse setUpPayment(UUID userId, OrderReservation reservation) {
         // Terminal outcome inside T1 (e.g. order parked UNDER_REVIEW) needs no PaymentIntent.
         if (reservation.response() != null) {
             return reservation.response();
@@ -548,7 +564,27 @@ public class OrderServiceImpl implements OrderService {
                 OrderRequestKeys.keyHash(idempotencyKey), OrderRequestKeys.fingerprint(request), Instant.now());
         if (claimed == 0) return null;
 
-        OrderReservation reservation = reserveOrder(userId, request);
+        return link(claimId, reserveOrder(userId, request));
+    }
+
+    /**
+     * As {@link #reserveOrderOnce}. The guest's users row is created in the same transaction, so a
+     * refused order leaves nothing behind.
+     */
+    @Transactional
+    public OrderReservation reserveGuestOrderOnce(String contactEmail, CreateOrderRequest request, String idempotencyKey) {
+        UUID claimId = UUID.randomUUID();
+        int claimed = orderRequestRepository.claim(claimId, OrderRequestKeys.guestScope(contactEmail),
+                OrderRequestKeys.keyHash(idempotencyKey), OrderRequestKeys.fingerprint(request), Instant.now());
+        if (claimed == 0) return null;
+
+        User guest = new User();
+        guest.setGuest(true);
+        guest.setEmail(GuestUsers.newPlaceholderEmail());
+        return link(claimId, reserve(userRepository.save(guest), request, contactEmail));
+    }
+
+    private OrderReservation link(UUID claimId, OrderReservation reservation) {
         orderRequestRepository.linkOrder(claimId, reservation.response() != null
                 ? reservation.response().getId() : reservation.order().getId());
         return reservation;
@@ -558,13 +594,25 @@ public class OrderServiceImpl implements OrderService {
     public java.util.Optional<OrderResponse> findOrderForKey(UUID userId, CreateOrderRequest request,
                                                              String idempotencyKey) {
         if (!StringUtils.hasText(idempotencyKey)) return java.util.Optional.empty();
+        return findPriorOrder(OrderRequestKeys.userScope(userId), request, idempotencyKey)
+                .map(orderId -> resumeOrder(orderId, userId));
+    }
+
+    @Override
+    public java.util.Optional<OrderResponse> findGuestOrderForKey(String contactEmail, CreateOrderRequest request,
+                                                                  String idempotencyKey) {
+        return findPriorOrder(OrderRequestKeys.guestScope(contactEmail), request, idempotencyKey)
+                .map(orderId -> resumeOrder(orderId, orderRepository.findUserIdById(orderId).orElseThrow()));
+    }
+
+    private java.util.Optional<UUID> findPriorOrder(String scope, CreateOrderRequest request, String idempotencyKey) {
         return orderRequestRepository
-                .findByScopeAndKeyHash(OrderRequestKeys.userScope(userId), OrderRequestKeys.keyHash(idempotencyKey))
+                .findByScopeAndKeyHash(scope, OrderRequestKeys.keyHash(idempotencyKey))
                 .map(prior -> {
                     if (!prior.getRequestHash().equals(OrderRequestKeys.fingerprint(request))) {
                         throw new ConflictException("This Idempotency-Key was already used for a different order");
                     }
-                    return resumeOrder(prior.getOrderId(), userId);
+                    return prior.getOrderId();
                 });
     }
 
@@ -636,6 +684,17 @@ public class OrderServiceImpl implements OrderService {
     public OrderReservation reserveOrder(UUID userId, CreateOrderRequest request) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
+        return reserve(user, request, null);
+    }
+
+    /** @param contactEmail set for guests, who get no benefits that depend on knowing the customer */
+    private OrderReservation reserve(User user, CreateOrderRequest request, String contactEmail) {
+        UUID userId = user.getId();
+        boolean guest = contactEmail != null;
+        if (guest && (Boolean.TRUE.equals(request.getUseStoreCredit())
+                || (request.getLoyaltyPointsToRedeem() != null && request.getLoyaltyPointsToRedeem() > 0))) {
+            throw new BadRequestException("Sign in to use points or store credit");
+        }
 
         List<CreateOrderRequest.OrderItemRequest> itemRequests = request.getItems();
 
@@ -814,6 +873,11 @@ public class OrderServiceImpl implements OrderService {
                 if (!hasVariants && requestedVariantsForProduct.stream().anyMatch(Objects::nonNull)) {
                     throw new BadRequestException("Product '" + product.getName() + "' has no variants");
                 }
+            }
+
+            // Gift cards are the usual target of stolen cards, so they need an account.
+            if (guest && products.stream().anyMatch(p -> p.getProductType() == ProductType.GIFT_CARD)) {
+                throw new BadRequestException("Sign in to buy gift cards");
             }
 
             // Gift cards are emailed, so a cart with nothing else needs no shipping rate.
@@ -1143,6 +1207,9 @@ public class OrderServiceImpl implements OrderService {
                     throw new BadRequestException("Coupon '" + code + "' is not currently valid");
                 }
 
+                if (coupon.getMaxUsesPerUser() != null && guest) {
+                    throw new BadRequestException("Sign in to use this coupon");
+                }
                 if (coupon.getMaxUsesPerUser() != null) {
                     int claimed = couponPerUserCountRepository.tryIncrementUserCount(
                             coupon.getId(), userId, coupon.getMaxUsesPerUser());
@@ -1166,7 +1233,7 @@ public class OrderServiceImpl implements OrderService {
             Set<UUID> userSegmentIds = new HashSet<>(userRepository.findSegmentIdsByUserId(userId));
             CartContext ctx = new CartContext(
                     cartLines,
-                    userId,
+                    guest ? null : userId,
                     userSegmentIds,
                     currency.toUpperCase(),
                     appliedCouponCode,
@@ -1301,6 +1368,7 @@ public class OrderServiceImpl implements OrderService {
 
             Order order = new Order();
             order.setUser(user);
+            order.setContactEmail(contactEmail);
             order.setTotalAmount(finalTotal);
             order.setCouponCode(pricing.appliedCouponCode());
             order.setCouponDiscountAmount(couponDiscountAmount);
@@ -1509,7 +1577,7 @@ public class OrderServiceImpl implements OrderService {
                 publishSseEvent(savedForReview, "Order held for review", "status_update");
                 removeFromCart(savedForReview);
                 OrderResponse response = toResponse(savedForReview);
-                emailService.sendOrderReceiptEmail(user.getEmail(), user.getFirstName(), response);
+                emailService.sendOrderReceiptEmail(order.notificationEmail(), user.getFirstName(), response);
                 return OrderReservation.terminal(response);
             }
 
@@ -1518,7 +1586,7 @@ public class OrderServiceImpl implements OrderService {
             // never pins this DB connection or holds the stock locks.
             order = orderRepository.save(order);
             return OrderReservation.pending(order, amountInCents, currency,
-                    user.getEmail(), user.getFirstName());
+                    order.notificationEmail(), user.getFirstName());
         } catch (ConflictException | ResourceNotFoundException | BadRequestException e) {
             // appliedCoupon is set only after tryIncrementUserCount succeeds (claimed > 0).
             // If it is non-null here, the per-user counter was incremented and must be undone.
@@ -2047,6 +2115,7 @@ public class OrderServiceImpl implements OrderService {
         if (order.isMarketplaceOrder()) {
             recordSubOrderCommission(order);
         }
+        if (order.getUser().isGuest()) return; // no points or marketing without an account
         try {
             UUID companyId = resolveOrderCompanyId(order.getItems());
             loyaltyService.recordOrderEarn(order, companyId);
@@ -2177,7 +2246,7 @@ public class OrderServiceImpl implements OrderService {
     /** Feeds the abandoned-checkout reminder. */
     private void publishReservationExpired(Order order) {
         User user = order.getUser();
-        if (eventPublisher == null || user == null) return;
+        if (eventPublisher == null || user == null || user.isGuest()) return;
         List<OrderReservationExpiredEvent.AbandonedItemData> itemData = order.getItems().stream()
                 .map(i -> new OrderReservationExpiredEvent.AbandonedItemData(
                         i.getProduct() != null ? i.getProduct().getId() : null,
@@ -3214,7 +3283,7 @@ public class OrderServiceImpl implements OrderService {
 
         String orderReference = "#" + saved.getId().toString().substring(0, 8).toUpperCase();
         emailService.sendDeliverySlotUnavailableEmail(
-                saved.getUser().getId(), saved.getUser().getEmail(), orderReference,
+                saved.getUser().getId(), saved.notificationEmail(), orderReference,
                 saved.getPreferredDeliveryDate(), reason);
         if (notificationEventPublisher != null) {
             notificationEventPublisher.publish(new NotificationEvent.DeliverySlotUnavailable(
@@ -4020,9 +4089,11 @@ public class OrderServiceImpl implements OrderService {
                 .distinct()
                 .toList();
 
+        UUID riskSubject = order.getContactEmail() != null
+                ? GuestUsers.riskSubject(order.getContactEmail()) : user.getId();
         RiskContext ctx = new RiskContext(
-                user.getId(),
-                user.getEmail(),
+                riskSubject,
+                order.notificationEmail(),
                 user.getCreatedAt(),
                 null, // lastLoginAt not currently exposed on User — fine, evaluators treat null as unknown
                 userSegmentIds,
@@ -4063,7 +4134,7 @@ public class OrderServiceImpl implements OrderService {
                 } catch (RuntimeException ex) {
                     throw new RiskStepUpRequiredException(order.getId(), "EMAIL");
                 }
-                if (!tokenUserId.equals(user.getId())) {
+                if (!tokenUserId.equals(riskSubject)) {
                     throw new RiskStepUpRequiredException(order.getId(), "EMAIL");
                 }
                 // token valid → proceed

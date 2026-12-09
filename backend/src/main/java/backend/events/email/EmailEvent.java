@@ -35,6 +35,7 @@ import java.util.List;
     @JsonSubTypes.Type(value = EmailEvent.MfaOtpEmail.class,                  name = "MFA_OTP"),
     @JsonSubTypes.Type(value = EmailEvent.DisputeAlertEmail.class,            name = "DISPUTE_ALERT"),
     @JsonSubTypes.Type(value = EmailEvent.CheckoutVerificationEmail.class,    name = "CHECKOUT_VERIFICATION"),
+    @JsonSubTypes.Type(value = EmailEvent.GuestOrderLinkEmail.class,          name = "GUEST_ORDER_LINK"),
     @JsonSubTypes.Type(value = EmailEvent.PasswordResetEmail.class,           name = "PASSWORD_RESET"),
 })
 public sealed interface EmailEvent
@@ -62,6 +63,7 @@ public sealed interface EmailEvent
                 EmailEvent.MfaOtpEmail,
                 EmailEvent.DisputeAlertEmail,
                 EmailEvent.CheckoutVerificationEmail,
+                EmailEvent.GuestOrderLinkEmail,
                 EmailEvent.PasswordResetEmail {
 
     record VerificationEmail(
@@ -76,6 +78,12 @@ public sealed interface EmailEvent
      */
     record CheckoutVerificationEmail(
         String toEmail,
+        String token
+    ) implements EmailEvent {}
+
+    record GuestOrderLinkEmail(
+        String toEmail,
+        java.util.UUID orderId,
         String token
     ) implements EmailEvent {}
 

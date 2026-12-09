@@ -39,6 +39,11 @@ public class EmailServiceImpl implements EmailService {
     }
 
     @Override
+    public void sendGuestOrderLinkEmail(String toEmail, java.util.UUID orderId, String token) {
+        publish(new EmailEvent.GuestOrderLinkEmail(toEmail, orderId, token));
+    }
+
+    @Override
     public void sendPasswordResetEmail(String toEmail, String token, long expiresInMinutes) {
         publish(new EmailEvent.PasswordResetEmail(toEmail, token, expiresInMinutes));
     }
