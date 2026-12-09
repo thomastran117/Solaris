@@ -95,7 +95,9 @@ class OrderReceiptIT extends AbstractIntegrationIT {
         assertEquals("PENDING", status(orderId).get("receipt").asText());
 
         String before = diagnose();
-        assertEquals(1, relay.relay(), before);
+        int sent = relay.relay();
+        String after = jdbcTemplate.queryForList("select attempts, last_error from order_email_outbox").toString();
+        assertEquals(1, sent, before + " after=" + after);
         assertEquals(0, relay.relay());
         EmailEvent.OrderReceiptEmail receipt = sentReceipt();
         assertEquals("receipt-buyer@example.com", receipt.toEmail());
