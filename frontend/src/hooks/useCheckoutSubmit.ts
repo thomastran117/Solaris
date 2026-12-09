@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { guestOrdersApi } from "../api/guestOrders";
 import { ordersApi } from "../api/orders";
+import { saveGuestOrderToken } from "../lib/guestOrderToken";
 import type { CreateOrderRequest, Order } from "../types/order";
 import {
   apiErrorCode,
@@ -24,20 +26,34 @@ export type SubmitOutcome =
       totalCents?: number;
     };
 
+/** Ordering without an account: who to contact, and a fresh captcha for every attempt. */
+export interface GuestSubmit {
+  contactEmail: string;
+  captcha: () => Promise<string>;
+}
+
 const KEY_PREFIX = "shopwave.checkoutKey:";
 /** 409s that mean "nothing was ordered", unlike the one for a request still in flight. */
 const REFUSALS = new Set(["QUOTE_CHANGED", "SHIPPING_RATE_EXPIRED"]);
 const DEFAULT_RETRY_DELAYS_MS = [1_000, 3_000];
 
 /** Small, stable string hash (djb2) for keying the idempotency key per cart. */
-export function checkoutFingerprint(request: CreateOrderRequest): string {
+export function checkoutFingerprint(
+  request: CreateOrderRequest,
+  contactEmail?: string
+): string {
   // These change between attempts but not the order itself.
   const {
     riskVerificationToken: _token,
     shippingQuoteId: _quote,
     ...order
   } = request;
-  const text = JSON.stringify(order);
+  // A guest order is also bound to its email: the same key with another address is a conflict.
+  const text = JSON.stringify(
+    contactEmail === undefined
+      ? order
+      : { order, contactEmail: contactEmail.trim().toLowerCase() }
+  );
   let hash = 5381;
   for (let i = 0; i < text.length; i++) {
     hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
@@ -77,6 +93,9 @@ const sleep = (ms: number) =>
  * - It is mirrored to sessionStorage per cart, so reloading mid-request and
  *   resubmitting the same cart reuses it, still treated as unresolved.
  * - Concurrent submits are ignored.
+ * - Guests get a fresh captcha on every attempt, since a captcha works once. The
+ *   backend answers a repeated key before checking it, so a retry after a lost
+ *   response still returns the order and its access token.
  */
 export function useCheckoutSubmit({
   retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
@@ -88,13 +107,15 @@ export function useCheckoutSubmit({
     async (
       request: CreateOrderRequest,
       /** Awaited first, while further submits are already ignored. */
-      before?: () => Promise<void>
+      before?: () => Promise<void>,
+      guest?: GuestSubmit
     ): Promise<SubmitOutcome | null> => {
       if (inFlight.current) return null;
       inFlight.current = true;
       setPending(true);
 
-      const storageKey = KEY_PREFIX + checkoutFingerprint(request);
+      const storageKey =
+        KEY_PREFIX + checkoutFingerprint(request, guest?.contactEmail);
       const persisted = readKey(storageKey);
       const key = persisted ?? crypto.randomUUID();
       writeKey(storageKey, key);
@@ -108,7 +129,32 @@ export function useCheckoutSubmit({
       try {
         await before?.();
         for (let attempt = 0; ; attempt++) {
+          let captcha: string | undefined;
           try {
+            captcha = guest ? await guest.captcha() : undefined;
+          } catch {
+            // Nothing was sent, so the key's earlier attempt (if any) is still unresolved.
+            if (!outcomeUnknown) rotate();
+            return {
+              kind: "error",
+              message:
+                "We couldn't verify you're not a robot. Check your connection and try again.",
+            };
+          }
+          try {
+            if (guest) {
+              const res = await guestOrdersApi.create(
+                {
+                  contactEmail: guest.contactEmail.trim(),
+                  captcha: captcha ?? "",
+                  order: request,
+                },
+                key
+              );
+              rotate();
+              saveGuestOrderToken(res.data.order.id, res.data.accessToken);
+              return { kind: "created", order: res.data.order };
+            }
             const res = await ordersApi.create(request, key);
             rotate();
             return { kind: "created", order: res.data };
@@ -127,6 +173,15 @@ export function useCheckoutSubmit({
                 kind: "error",
                 message:
                   "We couldn't confirm your order because the connection dropped. Try again: you won't be charged twice.",
+              };
+            }
+
+            if (outcomeUnknown && code === "CAPTCHA_REJECTED") {
+              // The earlier attempt with this key may still be running; keep the key for the retry.
+              return {
+                kind: "error",
+                message:
+                  "We couldn't verify you're not a robot. Try again: you won't be charged twice.",
               };
             }
 

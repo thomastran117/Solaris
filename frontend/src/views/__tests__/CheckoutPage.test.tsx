@@ -6,11 +6,17 @@ import { hydrateCart, type CartLine } from "../../stores/cartSlice";
 import { mockRouter, setMockUrl } from "../../test/nextNavigation";
 import { renderWithProviders, signedIn } from "../../test/renderWithProviders";
 import { saveCheckoutDraft } from "../../lib/checkoutDraft";
+import { readGuestOrderToken } from "../../lib/guestOrderToken";
+import type { PaymentStatus } from "../../types/order";
 import type { CustomerAddress } from "../../types/address";
 
 const {
   create,
   get,
+  paymentStatus,
+  guestCreate,
+  guestGet,
+  guestPaymentStatus,
   listAddresses,
   createAddress,
   quote,
@@ -21,6 +27,10 @@ const {
   getCart: vi.fn(),
   create: vi.fn(),
   get: vi.fn(),
+  paymentStatus: vi.fn(),
+  guestCreate: vi.fn(),
+  guestGet: vi.fn(),
+  guestPaymentStatus: vi.fn(),
   listAddresses: vi.fn(),
   createAddress: vi.fn(),
   quote: vi.fn(),
@@ -29,8 +39,18 @@ vi.mock("../../api/orders", () => ({
   ordersApi: {
     create,
     get,
+    paymentStatus,
     getShippingRates: vi.fn(),
     confirmShippingRate: vi.fn(),
+  },
+}));
+vi.mock("../../api/guestOrders", () => ({
+  guestOrdersApi: {
+    create: guestCreate,
+    get: guestGet,
+    paymentStatus: guestPaymentStatus,
+    cancel: vi.fn(),
+    resendLink: vi.fn(),
   },
 }));
 vi.mock("../../api/addresses", () => ({
@@ -88,9 +108,62 @@ function renderCheckout(lines: CartLine[] = [line]) {
   });
 }
 
+/** A guest: no session, and the cart kept in the browser. */
+function renderGuestCheckout(lines: CartLine[] = [line]) {
+  const store = makeStore();
+  store.dispatch(hydrateCart(lines));
+  return renderWithProviders(<CheckoutPage stripePublishableKey={null} />, {
+    store: makeStore({
+      auth: { ...store.getState().auth, sessionRestored: true },
+      cart: store.getState().cart,
+    }),
+  });
+}
+
+function statusOf(status: PaymentStatus, receipt = "NONE") {
+  return {
+    data: {
+      orderId: "o1",
+      status,
+      orderStatus: "RESERVED",
+      totalAmount: 10,
+      currency: "USD",
+      holdExpiresAt: null,
+      receipt,
+    },
+  };
+}
+
+const placedOrder = {
+  id: "o1",
+  status: "RESERVED",
+  fulfillmentMethod: "PICKUP",
+  items: [
+    {
+      id: "i1",
+      productId: "p1",
+      productName: "Aurora Headphones",
+      variantId: null,
+      variantTitle: null,
+      quantity: 1,
+      unitPrice: 10,
+      discountAmount: 0,
+      bundleName: null,
+    },
+  ],
+  totalAmount: 10,
+  currency: "USD",
+  shippingCostCents: 0,
+  paymentClientSecret: "pi_secret",
+};
+
 beforeEach(() => {
   create.mockReset();
   get.mockReset();
+  paymentStatus.mockReset().mockResolvedValue(statusOf("PENDING"));
+  guestCreate.mockReset();
+  guestGet.mockReset();
+  guestPaymentStatus.mockReset().mockResolvedValue(statusOf("PENDING"));
   createAddress.mockReset().mockResolvedValue({ data: {} });
   listAddresses.mockReset().mockResolvedValue({ data: [] });
   shippingRates.mockReset().mockResolvedValue({
@@ -434,30 +507,183 @@ describe("CheckoutPage", () => {
 
   it("shows payments as unavailable without a publishable key", async () => {
     setMockUrl("/checkout?order=o1");
-    get.mockResolvedValue({
-      data: {
-        id: "o1",
-        status: "RESERVED",
-        fulfillmentMethod: "PICKUP",
-        items: [],
-        totalAmount: 10,
-        currency: "USD",
-        shippingCostCents: 0,
-        paymentClientSecret: "pi_secret",
-      },
-    });
+    get.mockResolvedValue({ data: placedOrder });
     renderCheckout();
     expect(
       await screen.findByText("Payments aren't configured")
     ).toBeInTheDocument();
   });
 
-  it("sends a paid order to its order page", async () => {
+  describe("after the order is placed", () => {
+    it("confirms only what the payment status reports, whatever the URL says", async () => {
+      setMockUrl("/checkout?order=o1&placed=1&payment=return");
+      get.mockResolvedValue({ data: placedOrder });
+      renderCheckout();
+
+      expect(
+        await screen.findByText(/Your items are reserved/)
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/Thank you/)).not.toBeInTheDocument();
+      expect(paymentStatus).toHaveBeenCalledWith("o1");
+    });
+
+    it("thanks the buyer once the payment succeeded", async () => {
+      setMockUrl("/checkout?order=o1");
+      get.mockResolvedValue({ data: { ...placedOrder, status: "PAID" } });
+      paymentStatus.mockResolvedValue(statusOf("SUCCEEDED", "SENT"));
+      renderCheckout();
+
+      expect(
+        await screen.findByText("Thank you, your order is placed")
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("We've emailed your receipt.")
+      ).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "View order" })).toHaveAttribute(
+        "href",
+        "/orders/o1"
+      );
+      expect(mockRouter.replace).not.toHaveBeenCalled();
+    });
+
+    it("hides the payment form while the bank confirms", async () => {
+      setMockUrl("/checkout?order=o1");
+      get.mockResolvedValue({ data: placedOrder });
+      paymentStatus.mockResolvedValue(statusOf("PROCESSING"));
+      renderCheckout();
+
+      expect(
+        await screen.findByText("Confirming your payment")
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Payments aren't configured")
+      ).not.toBeInTheDocument();
+    });
+
+    it("lets the buyer try again after a decline", async () => {
+      setMockUrl("/checkout?order=o1");
+      get.mockResolvedValue({ data: placedOrder });
+      paymentStatus.mockResolvedValue(statusOf("FAILED_RETRYABLE"));
+      renderCheckout();
+
+      expect(
+        await screen.findByText(/Your payment was declined/)
+      ).toBeInTheDocument();
+      // The payment step is still offered.
+      expect(
+        screen.getByText("Payments aren't configured")
+      ).toBeInTheDocument();
+    });
+
+    it("offers to put the items back after the order expired", async () => {
+      setMockUrl("/checkout?order=o1");
+      get.mockResolvedValue({ data: { ...placedOrder, status: "FAILED" } });
+      paymentStatus.mockResolvedValue(statusOf("EXPIRED"));
+      renderCheckout();
+
+      expect(await screen.findByText("This order expired")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Put items back in cart/ })
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("says a refund is still on its way until it has gone through", async () => {
     setMockUrl("/checkout?order=o1");
-    get.mockResolvedValue({ data: { id: "o1", status: "PAID", items: [] } });
+    get.mockResolvedValue({ data: { ...placedOrder, status: "CANCELLED" } });
+    paymentStatus.mockResolvedValue(statusOf("REFUND_PENDING"));
     renderCheckout();
-    await waitFor(() =>
-      expect(mockRouter.replace).toHaveBeenCalledWith("/orders/o1")
-    );
+
+    expect(
+      await screen.findByText("Your refund is on its way")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This order was refunded")
+    ).not.toBeInTheDocument();
+  });
+
+  describe("as a guest", () => {
+    it("asks for an email and offers to sign in instead", async () => {
+      const user = userEvent.setup();
+      renderGuestCheckout();
+      expect(
+        await screen.findByRole("link", { name: "Have an account? Sign in" })
+      ).toHaveAttribute("href", "/login?next=%2Fcheckout%3Fcurrency%3DUSD");
+      expect(
+        screen.queryByLabelText("Save this address for next time")
+      ).not.toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("button", { name: "Continue to payment" })
+      );
+      expect(
+        await screen.findByText("Enter an email address for your receipt")
+      ).toBeInTheDocument();
+      expect(guestCreate).not.toHaveBeenCalled();
+      expect(listAddresses).not.toHaveBeenCalled();
+    });
+
+    it("places a guest order and keeps its token for this tab", async () => {
+      guestCreate.mockResolvedValue({
+        data: {
+          order: { ...placedOrder, fulfillmentMethod: "DELIVERY" },
+          accessToken: "guest-token-123",
+        },
+      });
+      const user = userEvent.setup();
+      renderGuestCheckout();
+      await user.type(
+        await screen.findByLabelText("Email"),
+        "guest@example.test"
+      );
+      await fillAddress(user);
+      await continueToPayment(user);
+
+      await waitFor(() =>
+        expect(mockRouter.replace).toHaveBeenCalledWith("/checkout?order=o1")
+      );
+      const [body, key] = guestCreate.mock.calls[0];
+      expect(key).toMatch(/^[0-9a-f-]{36}$/);
+      expect(body).toMatchObject({
+        contactEmail: "guest@example.test",
+        // No site key in tests, so no captcha token.
+        captcha: "",
+        order: {
+          currency: "USD",
+          items: [{ productId: "p1", quantity: 1 }],
+          shipRecipientName: "Sam Shopper",
+          expectedTotalCents: 19999,
+        },
+      });
+      expect(create).not.toHaveBeenCalled();
+      expect(createAddress).not.toHaveBeenCalled();
+      expect(readGuestOrderToken("o1")).toBe("guest-token-123");
+    });
+
+    it("loads a placed guest order with its token", async () => {
+      window.sessionStorage.setItem(
+        "shopwave.guestOrder.o1",
+        "guest-token-123"
+      );
+      setMockUrl("/checkout?order=o1");
+      guestGet.mockResolvedValue({ data: placedOrder });
+      renderGuestCheckout();
+
+      expect(
+        await screen.findByText("Payments aren't configured")
+      ).toBeInTheDocument();
+      expect(guestGet).toHaveBeenCalledWith("o1", "guest-token-123");
+      expect(guestPaymentStatus).toHaveBeenCalledWith("o1", "guest-token-123");
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it("offers a new link when this tab has no token for the order", async () => {
+      setMockUrl("/checkout?order=o1");
+      renderGuestCheckout();
+      expect(
+        await screen.findByRole("button", { name: "Email me a link" })
+      ).toBeInTheDocument();
+      expect(guestGet).not.toHaveBeenCalled();
+    });
   });
 });
