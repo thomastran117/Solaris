@@ -96,8 +96,10 @@ public class OrderEmailRelay {
         OrderResponse response = orderService.getOrder(order.getId(), order.getUser().getId());
         // A guest's link is created now, so the queue never holds a usable token.
         String guestToken = order.getContactEmail() != null ? guestOrderService.issueToken(order.getId()) : null;
+        // Stable across republishing: if this batch rolls back after Kafka took the message, the
+        // next attempt carries the same key and the email worker sends the receipt only once.
         return new EmailEvent.OrderReceiptEmail(order.notificationEmail(), order.getUser().getFirstName(),
-                response, guestToken);
+                response, guestToken, "order-email:" + email.getOrderId() + ":" + email.getType());
     }
 
     private static void backOff(OrderEmail email, Instant now, Exception error) {

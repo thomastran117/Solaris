@@ -32,6 +32,9 @@ public record PaymentStatusResponse(
         /** The order could not be completed and nothing was charged, or the charge was refunded. */
         FAILED,
         CANCELLED,
+        /** Closed, and money is still being returned to the buyer. */
+        REFUND_PENDING,
+        /** Closed, and every refund owed has gone through. */
         REFUNDED,
         /** A security check is under way; nothing has been charged. */
         UNDER_REVIEW

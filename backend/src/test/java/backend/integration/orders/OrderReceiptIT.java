@@ -9,9 +9,11 @@ import backend.models.enums.ProductStatus;
 import backend.repositories.CompanyRepository;
 import backend.repositories.OrderRepository;
 import backend.repositories.ProductRepository;
+import backend.services.impl.orders.OrderCompensationScheduler;
 import backend.services.impl.orders.OrderEmailRelay;
 import backend.services.intf.payments.PaymentService;
 import backend.services.intf.payments.PaymentService.PaymentIntentResult;
+import backend.services.intf.payments.PaymentService.RefundResult;
 import backend.services.intf.payments.PaymentService.WebhookEvent;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,8 +38,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -51,6 +56,7 @@ class OrderReceiptIT extends AbstractIntegrationIT {
     @MockitoBean private KafkaTemplate<String, Object> kafkaTemplate;
 
     @Autowired private OrderEmailRelay relay;
+    @Autowired private OrderCompensationScheduler compensationScheduler;
     @Autowired private OrderRepository orderRepository;
     @Autowired private CompanyRepository companyRepository;
     @Autowired private ProductRepository productRepository;
@@ -118,6 +124,47 @@ class OrderReceiptIT extends AbstractIntegrationIT {
         jdbcTemplate.update("update order_email_outbox set next_attempt_at = now()");
         assertEquals(1, relay.relay());
         assertEquals("SENT", status(orderId).get("receipt").asText());
+    }
+
+    /**
+     * Kafka took the receipt but the relay's transaction rolled back, so it is published again. Both
+     * copies carry the same delivery key, which the email worker sends once.
+     */
+    @Test
+    void aRepublishedReceiptKeepsItsDeliveryKey() throws Exception {
+        UUID orderId = placeOrder();
+        pay(orderId);
+        assertEquals(1, relay.relay());
+        String first = sentReceipt().deliveryKey();
+
+        jdbcTemplate.update("update order_email_outbox set sent_at = null where order_id = ?", orderId);
+        assertEquals(1, relay.relay());
+
+        assertEquals("order-email:" + orderId + ":RECEIPT", first);
+        assertEquals(first, sentReceipt().deliveryKey());
+    }
+
+    /** Paid and then cancelled: the money counts as returned only once the refund has gone through. */
+    @Test
+    void aCancelledOrderIsRefundedOnlyOnceTheRefundSucceeds() throws Exception {
+        UUID orderId = placeOrder();
+        pay(orderId);
+        doThrow(new IllegalStateException("stripe down")).when(paymentService).refundPayment(anyString(), any());
+        doThrow(new IllegalStateException("stripe down"))
+                .when(paymentService).refundPayment(anyString(), any(), nullable(String.class));
+
+        assertEquals(200, mockMvc.perform(post("/orders/" + orderId + "/cancel")
+                .header("Authorization", bearer(accessTokenFor(buyer)))
+                .header("User-Agent", TEST_USER_AGENT)).andReturn().getResponse().getStatus());
+        assertEquals("REFUND_PENDING", status(orderId).get("status").asText());
+
+        doAnswer(inv -> new RefundResult("re_1", 4000, "usd", "succeeded", inv.getArgument(0)))
+                .when(paymentService).refundPayment(anyString(), any());
+        doAnswer(inv -> new RefundResult("re_1", 4000, "usd", "succeeded", inv.getArgument(0)))
+                .when(paymentService).refundPayment(anyString(), any(), nullable(String.class));
+        compensationScheduler.retryFailedCompensations();
+
+        assertEquals("REFUNDED", status(orderId).get("status").asText());
     }
 
     /** The webhook never arrived: asking for the status records the payment. */
