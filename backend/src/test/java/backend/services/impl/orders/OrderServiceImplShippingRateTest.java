@@ -144,7 +144,8 @@ class OrderServiceImplShippingRateTest {
                 mock(CompanyAccessService.class),
                 mock(OrderFulfillmentEventPublisher.class),
                 mock(TrackingService.class),
-                mock(backend.repositories.OrderRequestRepository.class));
+                mock(backend.repositories.OrderRequestRepository.class),
+                mock(backend.services.intf.cart.CartService.class));
         service.setShippingRateService(shippingRateService);
         service.setEnvironmentSetting(new backend.configurations.environment.EnvironmentSetting());
 

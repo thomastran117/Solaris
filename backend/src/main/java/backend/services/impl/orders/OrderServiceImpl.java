@@ -83,6 +83,7 @@ import backend.repositories.VendorBalanceRepository;
 import backend.repositories.MarketplaceVendorRepository;
 import backend.repositories.OrderItemRepository;
 import backend.repositories.SubOrderRepository;
+import backend.services.intf.cart.CartService;
 import backend.services.intf.pricing.CommissionEngine;
 import backend.services.intf.promotions.LoyaltyService;
 import backend.repositories.CouponPerUserCountRepository;
@@ -246,6 +247,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderFulfillmentEventPublisher fulfillmentEventPublisher;
     private final TrackingService trackingService;
     private final OrderRequestRepository orderRequestRepository;
+    private final CartService cartService;
     private backend.kafka.producers.NotificationEventPublisher notificationEventPublisher;
     private OutboundWebhookEventPublisher outboundWebhookEventPublisher;
     private backend.services.intf.marketing.WorkflowEnrollmentService workflowEnrollmentService;
@@ -297,7 +299,8 @@ public class OrderServiceImpl implements OrderService {
             CompanyAccessService companyAccessService,
             OrderFulfillmentEventPublisher fulfillmentEventPublisher,
             TrackingService trackingService,
-            OrderRequestRepository orderRequestRepository) {
+            OrderRequestRepository orderRequestRepository,
+            CartService cartService) {
         this.orderRepository = orderRepository;
         this.compensationRepository = compensationRepository;
         this.productRepository = productRepository;
@@ -340,6 +343,7 @@ public class OrderServiceImpl implements OrderService {
         this.fulfillmentEventPublisher = fulfillmentEventPublisher;
         this.trackingService = trackingService;
         this.orderRequestRepository = orderRequestRepository;
+        this.cartService = cartService;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -1407,6 +1411,7 @@ public class OrderServiceImpl implements OrderService {
                 Order savedForReview = orderRepository.save(order);
                 recordHistory(savedForReview, OrderHistoryEventType.STATUS_CHANGED, null, "Order held for review");
                 publishSseEvent(savedForReview, "Order held for review", "status_update");
+                removeFromCart(savedForReview);
                 OrderResponse response = toResponse(savedForReview);
                 emailService.sendOrderReceiptEmail(user.getEmail(), user.getFirstName(), response);
                 return OrderReservation.terminal(response);
@@ -1496,8 +1501,19 @@ public class OrderServiceImpl implements OrderService {
         // Persist the intent only — the receipt email is sent best-effort by the caller after this
         // transaction commits, so an email failure can never roll back the attachment.
         Order saved = orderRepository.save(order);
+        removeFromCart(saved);
         publishOrderWebhookEvent(saved, WebhookEventType.ORDER_CREATED);
         return toResponse(saved);
+    }
+
+    /**
+     * Called once the order can be paid or is under review, not when stock is reserved: if the
+     * payment setup fails, the buyer still has their cart to try again.
+     */
+    private void removeFromCart(Order order) {
+        if (order.getB2bQuoteId() == null && order.getUser() != null) {
+            cartService.removeOrdered(order.getUser().getId(), order.getItems());
+        }
     }
 
     /**

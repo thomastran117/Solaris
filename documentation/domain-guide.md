@@ -66,6 +66,20 @@ Rules to preserve:
 - Stock goes back to the locations in `order_item_allocations`.
 - Handle Stripe events through `StripeWebhookInbox`. It records each event in `stripe_webhook_events`, once per endpoint, and acknowledges it only after the handler succeeded. Handlers must still tolerate a repeat, because a crashed delivery is taken over after 5 minutes.
 
+### Cart
+
+A signed-in buyer's cart is stored in `carts` and `cart_items`, at most 100 lines. A line is a product (with its variant) or a configured kit. Every call returns the whole cart:
+
+| Call | Effect |
+|---|---|
+| `PUT /cart/items` | Sets the quantity of the line with this content, adding it if needed. The last write wins |
+| `DELETE /cart/items/{id}`, `DELETE /cart` | Removes one line, or all of them |
+| `POST /cart/merge` | Adds a guest cart at sign-in. A line in both carts keeps the larger quantity, so repeating the merge changes nothing. `skippedItems` counts lines that can no longer be bought or did not fit |
+
+Names, images, and prices on a line are what the buyer was shown. They are never used to charge: the quote and the order price from the catalog. The stored price changes only when the client sends a new `unitPrice`, so a price change stays visible until the buyer accepts it.
+
+Once an order can be paid or is under review, its lines leave the cart. If the payment setup fails, they stay. B2B quote orders do not touch the cart.
+
 ### Order idempotency
 
 `POST /orders` accepts an `Idempotency-Key`. `order_requests` stores its hash with a fingerprint of the body, in the transaction that reserves the stock:

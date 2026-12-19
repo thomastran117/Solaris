@@ -185,6 +185,7 @@ Common stable codes include `VALIDATION_ERROR`, `MISSING_PARAM`, `INVALID_PARAM`
 | Companies                  | `/companies/*`                                      | Public profiles and protected company management             |
 | Company products           | `/companies/{companyId}/products/*`                 | Catalog CRUD and product sub-resources                       |
 | Orders                     | `/orders/*`                                         | Customer order lifecycle, rates, delivery, stream, tracking  |
+| Cart                       | `/cart/*`                                           | The signed-in buyer's own cart                               |
 | Company fulfillment        | `/companies/{companyId}/orders/*`                   | Merchant actions, risk review, driver assignment             |
 | Vendor sub-orders          | `/vendors/{vendorId}/sub-orders/*`                  | Multi-vendor fulfillment and commissions                     |
 | Inventory                  | `/companies/{companyId}/inventory/*`                | Locations, stock, adjustments, transfers                     |
