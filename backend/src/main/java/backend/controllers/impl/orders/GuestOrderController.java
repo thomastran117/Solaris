@@ -106,6 +106,14 @@ public class GuestOrderController {
         return ResponseEntity.ok(orderService.getOrder(id, guestOrderService.requireGuest(id, token)));
     }
 
+    @GetMapping("/{id}/payment-status")
+    public ResponseEntity<backend.dtos.responses.order.PaymentStatusResponse> getPaymentStatus(
+            @PathVariable UUID id, @RequestHeader(name = TOKEN_HEADER, required = false) String token) {
+        UUID guest = guestOrderService.requireGuest(id, token);
+        rateLimitService.enforce("order:payment-status", guest.toString(), 60, 60);
+        return ResponseEntity.ok(orderService.getPaymentStatus(id, guest));
+    }
+
     @PostMapping("/{id}/cancel")
     public ResponseEntity<OrderResponse> cancel(
             @PathVariable UUID id, @RequestHeader(name = TOKEN_HEADER, required = false) String token) {

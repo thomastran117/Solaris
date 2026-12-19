@@ -64,6 +64,7 @@ public class OrderController {
 
     /** Per-user cap on shipping-rate calls — both endpoints can trigger a paid EasyPost lookup. */
     private static final int SHIPPING_RATE_LIMIT = 20;
+    static final int PAYMENT_STATUS_LIMIT = 60;
     private static final int SHIPPING_RATE_WINDOW_SECONDS = 60;
 
     private final OrderService orderService;
@@ -182,6 +183,15 @@ public class OrderController {
         } catch (Exception e) {
             throw new InternalServerErrorException();
         }
+    }
+
+    @GetMapping("/{id}/payment-status")
+    @RequireAuth
+    public ResponseEntity<backend.dtos.responses.order.PaymentStatusResponse> getPaymentStatus(@PathVariable UUID id) {
+        UUID userId = resolveUserId();
+        // Polled by the confirmation page, and may ask Stripe: cap it per buyer.
+        rateLimitService.enforce("order:payment-status", userId.toString(), PAYMENT_STATUS_LIMIT, 60);
+        return ResponseEntity.ok(orderService.getPaymentStatus(id, userId));
     }
 
     @GetMapping("/{id}/history")

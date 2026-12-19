@@ -77,7 +77,8 @@ public class GuestOrderServiceImpl implements GuestOrderService {
         }
     }
 
-    private String issueToken(UUID orderId) {
+    @Override
+    public String issueToken(UUID orderId) {
         byte[] bytes = new byte[TOKEN_BYTES];
         random.nextBytes(bytes);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);

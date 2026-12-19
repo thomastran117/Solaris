@@ -160,6 +160,7 @@ Hold times apply to orders created or approved after the change, because each or
 | `SEARCH_OUTBOX_SEND_TIMEOUT_MS`                                                    | Broker acknowledgement wait per batch (default 10000) |
 | `SEARCH_OUTBOX_RETENTION_DAYS`, `SEARCH_OUTBOX_CLEANUP_CRON`                       | How long published rows are kept (default 7 days) and when they are purged |
 | `STOREFRONT_REVALIDATE_URL`, `STOREFRONT_REVALIDATE_SECRET`                        | Where the backend POSTs storefront cache tags after catalog changes (Compose: `http://frontend:3000/revalidate`) and the shared secret it sends. Blank disables on-demand revalidation; pages still refresh every 60 s |
+| `ORDER_EMAIL_RELAY_ENABLED`, `ORDER_EMAIL_RELAY_INTERVAL_MS` | Whether queued order emails (receipts) are handed to Kafka, and how often (default `true`, every 5 s) |
 | `CHECKOUT_GUEST_ENABLED`, `CHECKOUT_GUEST_TOKEN_DAYS` | Whether orders can be placed without an account (default `true`; turning it off keeps existing guest orders reachable) and how long a guest's order link works (default 90 days) |
 | `TRUSTED_PROXIES` | Reverse proxies whose `X-Forwarded-For` the backend believes: IPs, CIDR ranges, or host names, separated by commas. Empty by default (the header is ignored); Compose sets `frontend`. See [operations](operations.md#client-ip-addresses-behind-the-frontend) before changing it |
 

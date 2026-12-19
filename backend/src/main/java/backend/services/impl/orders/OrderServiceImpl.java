@@ -27,6 +27,8 @@ import backend.exceptions.http.ConflictException;
 import backend.exceptions.http.ForbiddenException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.exceptions.http.RiskStepUpRequiredException;
+import backend.models.core.OrderEmail;
+import backend.dtos.responses.order.PaymentStatusResponse;
 import backend.models.core.BundleItem;
 import backend.models.core.CommissionRecord;
 import backend.models.core.InventoryAdjustment;
@@ -107,6 +109,7 @@ import backend.repositories.LocationStockRepository;
 import backend.repositories.OrderCompensationRepository;
 import backend.repositories.OrderPaymentView;
 import backend.repositories.OrderRepository;
+import backend.repositories.OrderEmailRepository;
 import backend.repositories.OrderRequestRepository;
 import backend.repositories.ProductRepository;
 import backend.repositories.ProductVariantRepository;
@@ -257,6 +260,7 @@ public class OrderServiceImpl implements OrderService {
     private final CheckoutShippingService checkoutShippingService;
     private final CustomerCreditService creditService;
     private final GiftCardService giftCardService;
+    private final OrderEmailRepository orderEmailRepository;
     private backend.kafka.producers.NotificationEventPublisher notificationEventPublisher;
     private OutboundWebhookEventPublisher outboundWebhookEventPublisher;
     private backend.services.intf.marketing.WorkflowEnrollmentService workflowEnrollmentService;
@@ -312,7 +316,8 @@ public class OrderServiceImpl implements OrderService {
             CartService cartService,
             CheckoutShippingService checkoutShippingService,
             CustomerCreditService creditService,
-            GiftCardService giftCardService) {
+            GiftCardService giftCardService,
+            OrderEmailRepository orderEmailRepository) {
         this.orderRepository = orderRepository;
         this.compensationRepository = compensationRepository;
         this.productRepository = productRepository;
@@ -359,6 +364,7 @@ public class OrderServiceImpl implements OrderService {
         this.checkoutShippingService = checkoutShippingService;
         this.creditService = creditService;
         this.giftCardService = giftCardService;
+        this.orderEmailRepository = orderEmailRepository;
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -463,6 +469,62 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
+    public PaymentStatusResponse getPaymentStatus(UUID orderId, UUID userId) {
+        OrderPaymentView view = orderRepository.findPaymentViewByIdAndUserId(orderId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found with id: " + orderId));
+        String stripeStatus = null;
+        if (view.status() == OrderStatus.RESERVED && view.paymentIntentId() != null) {
+            try {
+                PaymentIntentResult intent = paymentService.retrievePaymentIntent(view.paymentIntentId());
+                stripeStatus = intent.status();
+                if ("succeeded".equals(stripeStatus)) {
+                    runQueuedRefund(self().recordCollectedPayment(orderId, intent));
+                }
+            } catch (RuntimeException e) {
+                log.warn("[ORDER] Could not ask Stripe about order {}: {}", orderId, e.getMessage());
+            }
+        }
+        return self().paymentStatus(orderId, stripeStatus);
+    }
+
+    @Transactional(readOnly = true)
+    public PaymentStatusResponse paymentStatus(UUID orderId, String stripeStatus) {
+        Order order = orderRepository.findById(orderId).orElseThrow();
+        // Having been paid isn't having been refunded: a refund can still be queued, or failing.
+        boolean refundOwed = (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.FAILED)
+                && compensationRepository.existsByOrderIdAndTypeAndStatusNot(
+                        orderId, CompensationType.PAYMENT_REFUND, CompensationStatus.COMPLETED);
+        PaymentStatusResponse.PaymentStatus status = refundOwed
+                ? PaymentStatusResponse.PaymentStatus.REFUND_PENDING
+                : paymentStatusOf(order, stripeStatus);
+        PaymentStatusResponse.ReceiptStatus receipt = orderEmailRepository
+                .findByOrderIdAndType(orderId, OrderEmail.RECEIPT)
+                .map(email -> email.getSentAt() != null
+                        ? PaymentStatusResponse.ReceiptStatus.SENT : PaymentStatusResponse.ReceiptStatus.PENDING)
+                .orElse(PaymentStatusResponse.ReceiptStatus.NONE);
+        boolean held = order.getStatus() == OrderStatus.RESERVED || order.getStatus() == OrderStatus.UNDER_REVIEW;
+        return new PaymentStatusResponse(orderId, status, order.getStatus().name(), order.getTotalAmount(),
+                order.getCurrency(), held ? order.getReservationExpiresAt() : null, receipt);
+    }
+
+    private PaymentStatusResponse.PaymentStatus paymentStatusOf(Order order, String stripeStatus) {
+        return switch (order.getStatus()) {
+            case RESERVED -> "processing".equals(stripeStatus) ? PaymentStatusResponse.PaymentStatus.PROCESSING
+                    : "requires_payment_method".equals(stripeStatus)
+                            && failedPaymentAttemptRepository.existsByOrderId(order.getId())
+                    ? PaymentStatusResponse.PaymentStatus.FAILED_RETRYABLE
+                    : PaymentStatusResponse.PaymentStatus.PENDING;
+            case UNDER_REVIEW -> PaymentStatusResponse.PaymentStatus.UNDER_REVIEW;
+            case FAILED -> order.getCancellationReason() == backend.models.enums.CancellationReason.STALE_TIMEOUT
+                    ? PaymentStatusResponse.PaymentStatus.EXPIRED : PaymentStatusResponse.PaymentStatus.FAILED;
+            case CANCELLED -> order.getRefundedAmountCents() > 0 || order.getPaidAt() != null
+                    ? PaymentStatusResponse.PaymentStatus.REFUNDED : PaymentStatusResponse.PaymentStatus.CANCELLED;
+            case REFUNDED -> PaymentStatusResponse.PaymentStatus.REFUNDED;
+            default -> PaymentStatusResponse.PaymentStatus.SUCCEEDED;
+        };
+    }
+
+    @Override
     public OrderResponse createGuestOrder(String contactEmail, CreateOrderRequest request, String idempotencyKey) {
         OrderReservation reservation = self().reserveGuestOrderOnce(contactEmail, request, idempotencyKey);
         if (reservation == null) {
@@ -488,7 +550,6 @@ public class OrderServiceImpl implements OrderService {
                 failReservedOrderQuietly(reserved, "Failed to complete free order: " + e.getMessage(), null);
                 throw e;
             }
-            sendReceiptQuietly(reservation, response);
             return response;
         }
 
@@ -522,18 +583,8 @@ public class OrderServiceImpl implements OrderService {
             throw e;
         }
 
-        // Receipt email is best-effort and runs AFTER the PaymentIntent is committed, so an email
-        // failure can never roll back the attachment or orphan the intent.
-        sendReceiptQuietly(reservation, response);
+        // The receipt follows once the order is paid (markPaid).
         return response;
-    }
-
-    private void sendReceiptQuietly(OrderReservation reservation, OrderResponse response) {
-        try {
-            emailService.sendOrderReceiptEmail(reservation.email(), reservation.firstName(), response);
-        } catch (Exception e) {
-            log.warn("[ORDER] Failed to send receipt email for order {}: {}", response.getId(), e.getMessage());
-        }
     }
 
     /** Discounts covered the whole order: there is nothing to charge, so Stripe is not involved. */
@@ -1577,7 +1628,6 @@ public class OrderServiceImpl implements OrderService {
                 publishSseEvent(savedForReview, "Order held for review", "status_update");
                 removeFromCart(savedForReview);
                 OrderResponse response = toResponse(savedForReview);
-                emailService.sendOrderReceiptEmail(order.notificationEmail(), user.getFirstName(), response);
                 return OrderReservation.terminal(response);
             }
 
@@ -2107,6 +2157,8 @@ public class OrderServiceImpl implements OrderService {
         order.setStatus(OrderStatus.PAID);
         order.setPaidAt(Instant.now());
         orderRepository.save(order);
+        // Committed with the payment, so it can be neither lost nor sent twice.
+        orderEmailRepository.enqueue(order.getId(), OrderEmail.RECEIPT, Instant.now());
         publishOrderWebhookEvent(order, WebhookEventType.ORDER_PAID);
         recordHistory(order, OrderHistoryEventType.STATUS_CHANGED, null, "Payment confirmed");
         publishSseEvent(order, "Payment confirmed", "status_update");
@@ -4683,13 +4735,8 @@ public class OrderServiceImpl implements OrderService {
             recordSubOrderCommission(saved);
         }
 
-        try {
-            User user = subscription.getUser();
-            OrderResponse response = toResponse(saved);
-            emailService.sendOrderReceiptEmail(user.getEmail(), user.getFirstName(), response);
-        } catch (Exception e) {
-            log.warn("Failed to send renewal receipt email for order {}: {}", saved.getId(), e.getMessage());
-        }
+        // Stripe has already been paid for a renewal.
+        orderEmailRepository.enqueue(saved.getId(), OrderEmail.RECEIPT, Instant.now());
 
         return saved;
     }
@@ -4737,11 +4784,6 @@ public class OrderServiceImpl implements OrderService {
                 failReservedOrderQuietly(reserved,
                         "Failed to attach payment intent: " + e.getMessage(), paymentIntent.id());
                 throw e;
-            }
-            try {
-                emailService.sendOrderReceiptEmail(reservation.email(), reservation.firstName(), response);
-            } catch (Exception e) {
-                log.warn("[B2B] Failed to send receipt email for quote order {}: {}", reserved.getId(), e.getMessage());
             }
             return response;
         }

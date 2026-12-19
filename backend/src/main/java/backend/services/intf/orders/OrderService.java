@@ -39,6 +39,12 @@ public interface OrderService {
      *
      * @param contactEmail normalized address for emails about the order; never linked to an account
      */
+    /**
+     * What happened to the order's payment. When Stripe has collected it but its webhook has not
+     * arrived yet, records the payment first. Only the order's owner may ask.
+     */
+    backend.dtos.responses.order.PaymentStatusResponse getPaymentStatus(UUID orderId, UUID userId);
+
     OrderResponse createGuestOrder(String contactEmail, CreateOrderRequest request, String idempotencyKey);
 
     /** As {@link #findOrderForKey}, for {@link #createGuestOrder}. */

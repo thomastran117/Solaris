@@ -22,6 +22,9 @@ public interface GuestOrderService {
      */
     UUID requireGuest(UUID orderId, String token);
 
+    /** A new access token for the order. Return it to the buyer, never store it. */
+    String issueToken(UUID orderId);
+
     /** Emails a new link if the address is the order's own. Gives no sign of whether it was. */
     void resendLink(UUID orderId, String contactEmail);
 }

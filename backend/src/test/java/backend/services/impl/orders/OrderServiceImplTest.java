@@ -248,7 +248,8 @@ class OrderServiceImplTest {
                 mock(backend.services.intf.cart.CartService.class),
                 mock(backend.services.intf.checkout.CheckoutShippingService.class),
                 mock(backend.services.intf.customers.CustomerCreditService.class),
-                mock(backend.services.intf.giftcards.GiftCardService.class));
+                mock(backend.services.intf.giftcards.GiftCardService.class),
+                mock(backend.repositories.OrderEmailRepository.class));
 
         service.setOrderStatusHistoryRepository(mock(OrderStatusHistoryRepository.class));
         service.setEventPublisher(mock(org.springframework.context.ApplicationEventPublisher.class));

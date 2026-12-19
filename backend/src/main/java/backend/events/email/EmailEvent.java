@@ -66,6 +66,15 @@ public sealed interface EmailEvent
                 EmailEvent.GuestOrderLinkEmail,
                 EmailEvent.PasswordResetEmail {
 
+    /**
+     * Identifies the email itself rather than the Kafka message, for events that may be published
+     * more than once (an outbox relay whose transaction rolled back after Kafka accepted the
+     * message). The consumer sends each key once. {@code null}: deduplicate by Kafka offset only.
+     */
+    default String deliveryKey() {
+        return null;
+    }
+
     record VerificationEmail(
         String toEmail,
         String token
@@ -105,11 +114,21 @@ public sealed interface EmailEvent
         String ip
     ) implements EmailEvent {}
 
+    /**
+     * @param guestOrderToken set for guest orders: the access token for the link in the email
+     * @param deliveryKey     set by the order email outbox, so a republished receipt is sent once
+     */
     record OrderReceiptEmail(
         String toEmail,
         String firstName,
-        OrderResponse order
-    ) implements EmailEvent {}
+        OrderResponse order,
+        String guestOrderToken,
+        String deliveryKey
+    ) implements EmailEvent {
+        public OrderReceiptEmail(String toEmail, String firstName, OrderResponse order) {
+            this(toEmail, firstName, order, null, null);
+        }
+    }
 
     record LowStockAlertEmail(
         String toEmail,

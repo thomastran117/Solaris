@@ -48,6 +48,16 @@ Compose trusts only the `frontend` service. Without `TRUSTED_PROXIES` the header
 
 Never trust a proxy that does not append the connecting address, or a range that includes other callers. With Docker, requests to the published backend port arrive from the network's gateway, so do not trust the whole network. If another proxy or load balancer sits in front of the frontend, add its address too, otherwise its address counts as the visitor. Pages rendered on the server call the API from the frontend's own address.
 
+#### Receipts stuck in the outbox
+
+Receipts that Kafka has not accepted stay in `order_email_outbox` with `sent_at` empty, and are retried with backoff up to an hour. After five failed attempts each try is logged at WARN as `[ORDER EMAIL]`. To see the backlog:
+
+```sql
+select type, count(*), max(attempts), min(created_at) from order_email_outbox where sent_at is null group by type;
+```
+
+`ORDER_EMAIL_RELAY_ENABLED=false` stops the relay; queued receipts go out once it is back on.
+
 ## Database Migrations
 
 Flyway is the only schema owner. Migrations live in:

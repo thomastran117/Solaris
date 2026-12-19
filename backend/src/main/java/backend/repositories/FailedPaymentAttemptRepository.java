@@ -13,4 +13,6 @@ public interface FailedPaymentAttemptRepository extends JpaRepository<FailedPaym
     long countByUserIdAndCreatedAtAfter(UUID userId, Instant since);
 
     long countByIpAndCreatedAtAfter(String ip, Instant since);
+
+    boolean existsByOrderId(UUID orderId);
 }
