@@ -10,7 +10,6 @@ const base = {
   price: z.number().finite().nonnegative(),
   currency: z.string().length(3),
   quantity: z.number().int().min(1).max(999),
-  marketplaceId: z.string().min(1),
   companyId: z.string().min(1),
 };
 

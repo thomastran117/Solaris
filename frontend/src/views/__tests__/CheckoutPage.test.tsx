@@ -8,13 +8,15 @@ import { renderWithProviders, signedIn } from "../../test/renderWithProviders";
 import { saveCheckoutDraft } from "../../lib/checkoutDraft";
 import type { CustomerAddress } from "../../types/address";
 
-const { create, get, listAddresses, createAddress, quote } = vi.hoisted(() => ({
-  create: vi.fn(),
-  get: vi.fn(),
-  listAddresses: vi.fn(),
-  createAddress: vi.fn(),
-  quote: vi.fn(),
-}));
+const { create, get, listAddresses, createAddress, quote, getCart } =
+  vi.hoisted(() => ({
+    getCart: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(),
+    listAddresses: vi.fn(),
+    createAddress: vi.fn(),
+    quote: vi.fn(),
+  }));
 vi.mock("../../api/orders", () => ({
   ordersApi: {
     create,
@@ -26,6 +28,10 @@ vi.mock("../../api/orders", () => ({
 vi.mock("../../api/addresses", () => ({
   addressKeys: { all: ["addresses"] },
   addressesApi: { list: listAddresses, create: createAddress },
+}));
+vi.mock("../../api/cart", async (original) => ({
+  ...(await original<typeof import("../../api/cart")>()),
+  cartApi: { get: getCart },
 }));
 vi.mock("../../api/pricing", () => ({ pricingApi: { quote } }));
 vi.mock("@stripe/stripe-js", () => ({
@@ -45,7 +51,6 @@ const line: CartLine = {
   price: 199.99,
   currency: "USD",
   quantity: 1,
-  marketplaceId: "mp",
   companyId: "c1",
 };
 
@@ -54,7 +59,18 @@ function renderCheckout(lines: CartLine[] = [line]) {
   const store = makeStore({
     auth: { ...base.auth, ...signedIn(), sessionRestored: true },
   });
-  store.dispatch(hydrateCart(lines));
+  store.dispatch(hydrateCart([]));
+  getCart.mockResolvedValue({
+    data: {
+      skippedItems: 0,
+      items: lines.map((l) => ({
+        ...l,
+        id: l.lineId,
+        unitPrice: l.price,
+        detail: null,
+      })),
+    },
+  });
   return renderWithProviders(<CheckoutPage stripePublishableKey={null} />, {
     store,
   });
@@ -121,8 +137,10 @@ describe("CheckoutPage", () => {
       },
     });
     const user = userEvent.setup();
-    const { store } = renderCheckout();
+    const { queryClient } = renderCheckout();
     await fillAddress(user);
+    // The server removes the ordered lines itself.
+    getCart.mockResolvedValue({ data: { items: [], skippedItems: 0 } });
     await user.click(
       screen.getByRole("button", { name: "Continue to payment" })
     );
@@ -139,7 +157,7 @@ describe("CheckoutPage", () => {
       shipRecipientName: "Sam Shopper",
       shipCountry: "US",
     });
-    expect(store.getState().cart.lines).toHaveLength(0);
+    expect(queryClient.getQueryData(["cart", null])).toEqual([]);
     // "Save this address" is on by default and runs after the order exists.
     await waitFor(() => expect(createAddress).toHaveBeenCalled());
   });

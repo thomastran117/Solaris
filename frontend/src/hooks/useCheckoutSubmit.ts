@@ -70,7 +70,11 @@ export function useCheckoutSubmit({
   const [pending, setPending] = useState(false);
 
   const submit = useCallback(
-    async (request: CreateOrderRequest): Promise<SubmitOutcome | null> => {
+    async (
+      request: CreateOrderRequest,
+      /** Awaited first, while further submits are already ignored. */
+      before?: () => Promise<void>
+    ): Promise<SubmitOutcome | null> => {
       if (inFlight.current) return null;
       inFlight.current = true;
       setPending(true);
@@ -87,6 +91,7 @@ export function useCheckoutSubmit({
       let outcomeUnknown = persisted !== null;
 
       try {
+        await before?.();
         for (let attempt = 0; ; attempt++) {
           try {
             const res = await ordersApi.create(request, key);

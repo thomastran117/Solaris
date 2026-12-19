@@ -21,7 +21,6 @@ const lines: CartLine[] = [
     price: 10,
     currency: "USD",
     quantity: 2,
-    marketplaceId: "mp",
     companyId: "c1",
   },
   {
@@ -37,7 +36,6 @@ const lines: CartLine[] = [
     price: 99,
     currency: "USD",
     quantity: 1,
-    marketplaceId: "mp",
     companyId: "c2",
   },
 ];
@@ -142,9 +140,22 @@ describe("buildOrderRequest", () => {
     expect(pickup.shipStreet).toBeUndefined();
   });
 
-  it("quotes only product lines and offers pickup only for one store", () => {
+  it("quotes every line and offers pickup only for one store", () => {
     expect(toQuoteItems(lines)).toEqual([
-      { productId: "p1", variantId: "v1", quantity: 2 },
+      {
+        productId: "p1",
+        variantId: "v1",
+        quantity: 2,
+        expectedUnitPrice: 10,
+      },
+      {
+        kitId: "k1",
+        kitSelections: [
+          { slotId: "s", productId: "p9", variantId: null, quantity: 1 },
+        ],
+        quantity: 1,
+        expectedUnitPrice: 99,
+      },
     ]);
     expect(singleCompanyId(lines)).toBeNull();
     expect(singleCompanyId([lines[0]])).toBe("c1");

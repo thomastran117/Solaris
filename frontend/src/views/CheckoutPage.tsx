@@ -34,11 +34,13 @@ import { Field } from "../components/ui/Field";
 import { Input } from "../components/ui/Input";
 import { RadioCard } from "../components/ui/RadioCard";
 import { Skeleton } from "../components/ui/Skeleton";
+import { useCart } from "../hooks/useCart";
 import { useCheckoutSubmit } from "../hooks/useCheckoutSubmit";
 import {
   buildOrderRequest,
   singleCompanyId,
-  currentUnavailableLines,
+  blockedLines,
+  currentLineIssues,
 } from "../lib/checkout";
 import {
   clearCheckoutDraft,
@@ -52,13 +54,7 @@ import {
   emptyAddress,
   type CheckoutValues,
 } from "../schemas/checkout";
-import { useAppDispatch, useAppSelector } from "../stores/hooks";
-import {
-  groupByCurrency,
-  removeLines,
-  selectCartHydrated,
-  selectCartLines,
-} from "../stores/cartSlice";
+import { groupByCurrency } from "../stores/cartSlice";
 import { isDefaultAddress, type CustomerAddress } from "../types/address";
 import type { Order } from "../types/order";
 
@@ -114,10 +110,9 @@ export default function CheckoutPage({
 function DetailsStep() {
   const router = useRouter();
   const params = useSearchParams();
-  const dispatch = useAppDispatch();
   const queryClient = useQueryClient();
-  const allLines = useAppSelector(selectCartLines);
-  const hydrated = useAppSelector(selectCartHydrated);
+  const cart = useCart();
+  const { lines: allLines, ready: cartReady } = cart;
   const { submit, pending } = useCheckoutSubmit();
 
   const groups = groupByCurrency(allLines);
@@ -193,10 +188,10 @@ function DetailsStep() {
   }, [method, saved, addressId, address]);
 
   // Same query key as the OrderSummary quote, so this shares its request. Lines the quote
-  // reports as unorderable (sold out, no longer purchasable) block continuing; order creation
-  // still re-checks stock atomically.
+  // reports as unorderable, or whose higher price wasn't accepted, block continuing; order
+  // creation still re-checks stock atomically.
   const quote = useCartQuote(lines, currency ?? "", couponCode, destination);
-  const blockedLines = currentUnavailableLines(lines, quote);
+  const blocked = blockedLines(lines, currentLineIssues(lines, quote));
 
   // `target` lets the step-up resume submit the currency it saved, before the
   // URL (and so this render's `currency`) has caught up.
@@ -217,7 +212,7 @@ function DetailsStep() {
       addresses: saved,
       riskVerificationToken: stepUpToken.current,
     });
-    const outcome = await submit(request);
+    const outcome = await submit(request, cart.settled);
     if (!outcome) return;
 
     if (outcome.kind === "stepUp") {
@@ -234,7 +229,7 @@ function DetailsStep() {
     const order: Order = outcome.order;
     clearCheckoutDraft();
     setStepUp(false);
-    dispatch(removeLines(targetLines.map((l) => l.lineId)));
+    cart.forget(targetLines);
     if (
       values.fulfillmentMethod === "DELIVERY" &&
       values.addressId === NEW_ADDRESS &&
@@ -268,7 +263,7 @@ function DetailsStep() {
   const resumed = useRef(false);
   useEffect(() => {
     const token = params.get("stepUpToken");
-    if (!token || resumed.current || !hydrated || addresses.isPending) return;
+    if (!token || resumed.current || !cartReady || addresses.isPending) return;
     resumed.current = true;
     stepUpToken.current = token;
     const draft = loadCheckoutDraft();
@@ -295,9 +290,14 @@ function DetailsStep() {
     void handleSubmit((values) => place(values, draft.currency))();
     // Runs once per token, after the cart and addresses have loaded.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hydrated, params, addresses.isPending]);
+  }, [cartReady, params, addresses.isPending]);
 
-  if (!hydrated) {
+  if (cart.failed) {
+    return (
+      <ErrorState title="We couldn't load your cart" onRetry={cart.retry} />
+    );
+  }
+  if (!cartReady) {
     return <Skeleton className="h-96 w-full rounded-xl" />;
   }
 
@@ -467,13 +467,16 @@ function DetailsStep() {
             size="lg"
             className="w-full"
             loading={pending}
-            disabled={blockedLines.size > 0}
+            disabled={blocked.length > 0}
           >
             Continue to payment
           </Button>
-          {blockedLines.size > 0 && (
+          {blocked.length > 0 && (
             <p className="text-center text-xs font-medium text-danger">
-              Update the items marked in your order summary to continue.
+              <Link href="/cart" className="underline">
+                Review your cart
+              </Link>{" "}
+              to update the items marked in your order summary.
             </p>
           )}
           <p className="text-center text-xs text-muted-foreground">

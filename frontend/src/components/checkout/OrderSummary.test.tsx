@@ -5,7 +5,7 @@ import { renderWithProviders } from "../../test/renderWithProviders";
 import { OrderSummary } from "./OrderSummary";
 import type { CartLine } from "../../stores/cartSlice";
 import type { PricingQuote } from "../../types/pricing";
-import { unavailableLines, unavailableMessage } from "../../lib/checkout";
+import { isBlocking, issueMessage, lineIssues } from "../../lib/checkout";
 
 vi.mock("../../api/pricing", () => ({ pricingApi: { quote: vi.fn() } }));
 import { pricingApi } from "../../api/pricing";
@@ -23,7 +23,6 @@ function line(overrides: Partial<CartLine>): CartLine {
     currency: "USD",
     quantity: 1,
     thumbnailUrl: null,
-    marketplaceId: "mp-1",
     companyId: "c1",
     ...overrides,
   } as CartLine;
@@ -86,7 +85,7 @@ describe("OrderSummary availability", () => {
     );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "An item in your cart can't be ordered right now."
+      "An item in your cart needs your attention."
     );
     expect(
       screen.getByText("Out of stock — remove it to continue.")
@@ -137,13 +136,13 @@ describe("OrderSummary while the quote reloads", () => {
   });
 });
 
-describe("unavailableLines", () => {
-  it("maps quote indexes through product lines only (kits are not quoted)", () => {
+describe("lineIssues", () => {
+  it("maps quote indexes to lines, kits included", () => {
     const lines = [
       line({ lineId: "kit", kind: "kit" } as Partial<CartLine>),
       line({ lineId: "p", productId: "p1" }),
     ];
-    const map = unavailableLines(
+    const map = lineIssues(
       lines,
       quote([
         {
@@ -152,15 +151,32 @@ describe("unavailableLines", () => {
           availableQuantity: 1,
           reason: "INSUFFICIENT_STOCK",
         },
+        { index: 1, available: true, availableQuantity: null, reason: null },
       ])
     );
-    expect([...map.keys()]).toEqual(["p"]);
-    expect(unavailableMessage(map.get("p")!)).toBe(
+    expect([...map.keys()]).toEqual(["kit"]);
+    expect(issueMessage(lines[0], map.get("kit")!)).toBe(
       "Only 1 left — lower the quantity."
     );
   });
 
+  it("reports a lower price without blocking checkout", () => {
+    const changed = {
+      index: 0,
+      available: true,
+      availableQuantity: null,
+      reason: null,
+      unitPrice: 15,
+      priceChanged: true,
+    };
+    expect(lineIssues([line({})], quote([changed])).size).toBe(1);
+    expect(isBlocking(line({}), changed)).toBe(false);
+    expect(issueMessage(line({}), changed)).toBe(
+      "Price dropped from $20.00 to $15.00."
+    );
+  });
+
   it("is empty without availability data", () => {
-    expect(unavailableLines([line({})], undefined).size).toBe(0);
+    expect(lineIssues([line({})], undefined).size).toBe(0);
   });
 });

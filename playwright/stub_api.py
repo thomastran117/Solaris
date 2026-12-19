@@ -207,6 +207,21 @@ def quote_for(body):
     }
 
 
+# The signed-in shopper's server cart, keyed by what each line contains.
+CART = {}
+
+
+def put_cart_item(item, merge=False):
+    key = json.dumps([item.get("productId"), item.get("variantId"), item.get("kitId"), item.get("kitSelections")])
+    line = CART.setdefault(key, {
+        "id": f"cart-item-{len(CART) + 1}", "productId": item.get("productId"), "variantId": item.get("variantId"),
+        "kitId": item.get("kitId"), "kitSelections": item.get("kitSelections"), "quantity": 0,
+        "currency": "USD", "companyId": COMPANY_ID, "name": PRODUCT["name"], "detail": None, "thumbnailUrl": None,
+    })
+    line["quantity"] = max(line["quantity"], item["quantity"]) if merge else item["quantity"]
+    line["unitPrice"] = item.get("unitPrice", 199.99)
+
+
 def order_from(body):
     """A RESERVED order echoing the request (no PaymentIntent: payments unconfigured)."""
     items = [{
@@ -346,9 +361,9 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
         body = self._read_json() if self.command in ("POST", "PATCH", "PUT") else None
-        # Auth and order bodies are recorded so tests can assert the request shape;
+        # Auth, cart and order bodies are recorded so tests can assert the request shape;
         # the stub only ever sees fixture data.
-        recorded = path.startswith("/api/auth/") or path == "/api/orders"
+        recorded = path.startswith(("/api/auth/", "/api/cart")) or path == "/api/orders"
         self._record(self.path, body if recorded else None)
         cookie = self.headers.get("Cookie") or ""
         csrf_ok = self.headers.get("X-Requested-With") == "XMLHttpRequest"
@@ -444,6 +459,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(*ok(None))
         if path == "/api/pricing/quote" and self.command == "POST":
             return self._send(*ok(quote_for(body)))
+        if path.startswith("/api/cart"):
+            if "refreshToken=valid" not in cookie and not self.headers.get("Authorization"):
+                return self._send(*err(401, "UNAUTHORIZED"))
+            if path == "/api/cart/merge":
+                for item in body["items"]:
+                    put_cart_item(item, merge=True)
+            elif path == "/api/cart/items" and self.command == "PUT":
+                put_cart_item(body)
+            elif self.command == "DELETE":
+                for key in [k for k, v in CART.items() if path in ("/api/cart", f"/api/cart/items/{v['id']}")]:
+                    del CART[key]
+            return self._send(*ok({"items": list(CART.values()), "skippedItems": 0}))
         if path == "/api/addresses":
             if self.command == "POST":
                 return self._send(201, ok({**(body or {}), "id": "addr-1"})[1])
@@ -453,6 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(*err(401, "UNAUTHORIZED"))
             order = order_from(body or {})
             ORDERS[order["id"]] = order
+            CART.clear()
             return self._send(201, ok(order)[1])
         match = re.match(r"^/api/orders/([^/]+)(/shipping-rates)?$", path)
         if match and self.command == "GET":
