@@ -66,7 +66,7 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public User login(String email, String password) {
-        Optional<User> user = userRepository.findByEmail(normalizeEmail(email));
+        Optional<User> user = userRepository.findByEmail(normalizeEmail(email)).filter(u -> !u.isGuest());
 
         // Always run bcrypt regardless of whether the user exists — this equalises response
         // time and prevents enumeration via timing or distinct error messages.
@@ -182,7 +182,7 @@ public class UserServiceImpl implements UserService {
     @Override
     public Optional<User> findByEmail(String email) {
         if (email == null || email.isBlank()) return Optional.empty();
-        return userRepository.findByEmail(normalizeEmail(email));
+        return userRepository.findByEmail(normalizeEmail(email)).filter(u -> !u.isGuest());
     }
 
     @Override

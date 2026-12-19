@@ -65,3 +65,4 @@ How the decision ships incrementally and how to back it out.
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-nextjs-app-router.md) | Migrate the frontend from a Vite SPA to Next.js App Router | Accepted |
+| [0002](0002-guest-checkout-identity.md) | Guest checkout identity and access | Accepted |

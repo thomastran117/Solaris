@@ -223,7 +223,7 @@ public abstract class AbstractIntegrationIT {
     /**
      * Completes a {@code POST /orders} body the way checkout does: picks the first shipping rate and
      * agrees to the quoted total. When the cart cannot be quoted the body is sent as it is, so a test
-     * can check how the order itself is refused.
+     * can check how the order itself is refused. A null buyer is a guest.
      */
     protected java.util.Map<String, Object> withCheckoutTotals(User buyer, java.util.Map<String, Object> order)
             throws Exception {
@@ -250,11 +250,12 @@ public abstract class AbstractIntegrationIT {
     }
 
     private com.fasterxml.jackson.databind.JsonNode checkoutData(User buyer, String path, Object body) throws Exception {
-        String json = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path)
-                        .header("Authorization", bearer(accessTokenFor(buyer)))
-                        .header("User-Agent", TEST_USER_AGENT)
-                        .contentType("application/json")
-                        .content(objectMapper.writeValueAsString(body)))
+        var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path)
+                .header("User-Agent", TEST_USER_AGENT)
+                .contentType("application/json")
+                .content(objectMapper.writeValueAsString(body));
+        if (buyer != null) request.header("Authorization", bearer(accessTokenFor(buyer)));
+        String json = mockMvc.perform(request)
                 .andReturn().getResponse().getContentAsString();
         return objectMapper.readTree(json).path("data");
     }

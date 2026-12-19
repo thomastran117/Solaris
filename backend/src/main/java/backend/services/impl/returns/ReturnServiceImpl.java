@@ -333,7 +333,7 @@ public class ReturnServiceImpl implements ReturnService {
         Order order = ret.getOrder();
         RiskContext ctx = new RiskContext(
                 buyer != null ? buyer.getId() : order.getUser().getId(),
-                buyer != null ? buyer.getEmail() : order.getUser().getEmail(),
+                buyer != null && order.getContactEmail() == null ? buyer.getEmail() : order.notificationEmail(),
                 buyer != null ? buyer.getCreatedAt() : order.getUser().getCreatedAt(),
                 null,
                 java.util.Collections.emptySet(),

@@ -126,7 +126,7 @@ jobs:
             tests: CartIT,SavedListIT,LoyaltyIT,CouponIT,SubscriptionIT,CompanyReturnLocationIT,CompanyReturnIT,ReturnIT,SupportTicketIT,InternalNoteIT,FeedbackIT
           - shard: 8
             name: marketing-workflows
-            tests: MarketingWorkflowIT,WorkflowEnrollmentIT,B2BQuoteIT,ShippingRateIT,CheckoutShippingIT,TaxRateIT,DisputeIT,StripeWebhookIT,SearchIndexOutboxIT
+            tests: MarketingWorkflowIT,WorkflowEnrollmentIT,B2BQuoteIT,ShippingRateIT,CheckoutShippingIT,GuestCheckoutIT,TaxRateIT,DisputeIT,StripeWebhookIT,SearchIndexOutboxIT
 
     steps:
       - name: Checkout

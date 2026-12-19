@@ -67,6 +67,10 @@ public class User {
     @Column(nullable = true)
     private Instant lastLoginAt;
 
+    /** Stands in for the buyer of one guest order. Has no credentials and can never sign in. */
+    @Column(nullable = false, updatable = false)
+    private boolean guest = false;
+
     @Column(nullable = true, length = 100)
     private String firstName;
 

@@ -1,5 +1,6 @@
 package backend.kafka.workers;
 
+import backend.utils.GuestUsers;
 import backend.configurations.environment.EnvironmentSetting;
 import backend.dtos.responses.order.OrderItemResponse;
 import backend.dtos.responses.order.OrderResponse;
@@ -42,6 +43,8 @@ public class EmailSender {
                 sendVerificationEmail(e.toEmail(), e.token());
             case EmailEvent.CheckoutVerificationEmail e ->
                 sendCheckoutVerificationEmail(e.toEmail(), e.token());
+            case EmailEvent.GuestOrderLinkEmail e ->
+                sendGuestOrderLinkEmail(e.toEmail(), e.orderId(), e.token());
             case EmailEvent.PasswordResetEmail e ->
                 sendPasswordResetEmail(e.toEmail(), e.token(), e.expiresInMinutes());
             case EmailEvent.DeviceVerificationEmail e ->
@@ -216,6 +219,23 @@ public class EmailSender {
                 + "/checkout?stepUpToken=" + token; // UUID: URL-safe
         String htmlBody = buildCheckoutVerificationHtml(verifyUrl);
         sendMimeMessage(toEmail, "Confirm your ShopWave order", htmlBody);
+    }
+
+    private void sendGuestOrderLinkEmail(String toEmail, java.util.UUID orderId, String token) {
+        // Fragment, not query: the token never reaches the frontend server or its logs.
+        String orderUrl = env.getEmail().getVerificationBaseUrl() + "/guest/orders/" + orderId + "#token=" + token;
+        String body = """
+            <h1 style="margin:0 0 8px 0;font-size:26px;font-weight:800;
+                        color:#0F172A;letter-spacing:-0.5px;">
+              Your order
+            </h1>
+            <p style="margin:0;font-size:15px;color:#475569;line-height:1.7;">
+              Use this link to see your order, cancel it, or request a return. Anyone with the link
+              can do this, so don't forward this email.
+            </p>
+            %s
+            """.formatted(primaryButton(orderUrl, "View my order"));
+        sendMimeMessage(toEmail, "Your ShopWave order link", wrapInShell("Your order", body));
     }
 
     private void sendPasswordResetEmail(String toEmail, String token, long expiresInMinutes) {
@@ -484,6 +504,7 @@ public class EmailSender {
     }
 
     private void sendMimeMessage(String toEmail, String subject, String htmlBody) {
+        if (GuestUsers.isPlaceholder(toEmail)) return; // guests are written to at orders.contact_email
         retryTemplate.execute(context -> {
             MimeMessage message = mailSender.createMimeMessage();
             try {

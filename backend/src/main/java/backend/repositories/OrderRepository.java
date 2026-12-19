@@ -109,6 +109,11 @@ public interface OrderRepository extends JpaRepository<Order, java.util.UUID>, O
     @Query("SELECT o.id FROM Order o WHERE o.paymentIntentId = :paymentIntentId")
     Optional<UUID> findIdByPaymentIntentId(@Param("paymentIntentId") String paymentIntentId);
 
+    boolean existsByIdAndContactEmail(UUID id, String contactEmail);
+
+    @Query("SELECT o.user.id FROM Order o WHERE o.id = :id")
+    Optional<UUID> findUserIdById(@Param("id") UUID id);
+
     @Query("SELECT new backend.repositories.OrderPaymentView(o.id, o.status, o.paymentIntentId) "
             + "FROM Order o WHERE o.id = :id")
     Optional<OrderPaymentView> findPaymentViewById(@Param("id") UUID id);

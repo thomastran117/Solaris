@@ -27,6 +27,9 @@ public interface EmailService {
      */
     void sendCheckoutVerificationEmail(String toEmail, String token);
 
+    /** Sends a guest the link to their order. {@code token} is the raw access token. */
+    void sendGuestOrderLinkEmail(String toEmail, java.util.UUID orderId, String token);
+
     /** Sends a single-use password reset link valid for {@code expiresInMinutes}. */
     void sendPasswordResetEmail(String toEmail, String token, long expiresInMinutes);
 

@@ -34,6 +34,18 @@ public interface OrderService {
     java.util.Optional<OrderResponse> findOrderForKey(UUID userId, CreateOrderRequest request, String idempotencyKey);
 
     /**
+     * Places an order for someone without an account. Repeating the call with the same key returns
+     * the order it already created.
+     *
+     * @param contactEmail normalized address for emails about the order; never linked to an account
+     */
+    OrderResponse createGuestOrder(String contactEmail, CreateOrderRequest request, String idempotencyKey);
+
+    /** As {@link #findOrderForKey}, for {@link #createGuestOrder}. */
+    java.util.Optional<OrderResponse> findGuestOrderForKey(String contactEmail, CreateOrderRequest request,
+                                                           String idempotencyKey);
+
+    /**
      * Fetches live carrier shipping rates for a customer's RESERVED, DELIVERY order (Feature 13).
      * Derives origin/destination/parcel from the order and never throws on provider failure —
      * a degraded lookup yields a flat-rate fallback option.
