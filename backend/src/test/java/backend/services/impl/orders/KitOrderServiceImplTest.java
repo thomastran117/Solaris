@@ -164,7 +164,8 @@ class KitOrderServiceImplTest {
                 mock(OrderFulfillmentEventPublisher.class),
                 mock(TrackingService.class),
                 mock(backend.repositories.OrderRequestRepository.class),
-                mock(backend.services.intf.cart.CartService.class));
+                mock(backend.services.intf.cart.CartService.class),
+                mock(backend.services.intf.checkout.CheckoutShippingService.class));
     }
 
     // -------------------------------------------------------------------------

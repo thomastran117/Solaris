@@ -8,13 +8,20 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { MapPin, ShieldAlert, ShoppingBag, Store, Truck } from "lucide-react";
 import { addressesApi, addressKeys } from "../api/addresses";
+import { checkoutKeys } from "../api/checkout";
 import { ordersApi } from "../api/orders";
 import { AddressFields } from "../components/checkout/AddressFields";
 import {
   OrderSummary,
   useCartQuote,
+  type QuoteOptions,
 } from "../components/checkout/OrderSummary";
 import { PaymentPanel } from "../components/checkout/PaymentPanel";
+import {
+  ShippingOptions,
+  cheapestRate,
+  useShippingRates,
+} from "../components/checkout/ShippingOptions";
 import { StepUpPanel } from "../components/checkout/StepUpPanel";
 import PickupLocationPicker from "../components/order/PickupLocationPicker";
 import ShippingRatePanel from "../components/order/ShippingRatePanel";
@@ -36,8 +43,10 @@ import { RadioCard } from "../components/ui/RadioCard";
 import { Skeleton } from "../components/ui/Skeleton";
 import { useCart } from "../hooks/useCart";
 import { useCheckoutSubmit } from "../hooks/useCheckoutSubmit";
+import { useDebounce } from "../hooks/useDebounce";
 import {
   buildOrderRequest,
+  completeShipTo,
   singleCompanyId,
   blockedLines,
   currentLineIssues,
@@ -56,7 +65,10 @@ import {
 } from "../schemas/checkout";
 import { groupByCurrency } from "../stores/cartSlice";
 import { isDefaultAddress, type CustomerAddress } from "../types/address";
+import type { AgreedTotals } from "../types/checkout";
 import type { Order } from "../types/order";
+
+const PRICING_DELAY_MS = 400;
 
 const defaults: CheckoutValues = {
   fulfillmentMethod: "DELIVERY",
@@ -174,28 +186,63 @@ function DetailsStep() {
     }
   }, [addresses.data, getValues, setValue]);
 
-  const destination = useMemo(() => {
-    if (method !== "DELIVERY") return undefined;
-    const chosen = saved.find((a) => a.id === addressId);
-    const source = chosen ?? address;
-    return source?.country
-      ? {
-          country: source.country,
-          state: source.state,
-          postalCode: source.postalCode,
-        }
+  // Typed details settle before they are priced, so typing doesn't send a request per key.
+  const shipTo = useMemo(
+    () =>
+      method === "DELIVERY" && !addresses.isPending
+        ? completeShipTo({ addressId, address }, saved)
+        : null,
+    [method, addresses.isPending, addressId, address, saved]
+  );
+  const pricedShipTo = useDebounce(shipTo, PRICING_DELAY_MS);
+  const pricedCoupon = useDebounce(couponCode, PRICING_DELAY_MS);
+
+  const shipping = useShippingRates(lines, currency ?? "", pricedShipTo);
+  const [chosenRateId, setChosenRateId] = useState<string | null>(null);
+  const rates = shipping.data?.rates ?? [];
+  const rate =
+    method === "DELIVERY"
+      ? (rates.find((r) => r.rateId === chosenRateId) ?? cheapestRate(rates))
       : undefined;
-  }, [method, saved, addressId, address]);
+  const quoteOptions: QuoteOptions = {
+    couponCode: pricedCoupon,
+    shipTo: pricedShipTo,
+    pickupLocationId: method === "PICKUP" ? pickupLocationId : undefined,
+    shippingAmount: rate && rate.totalCents / 100,
+  };
 
   // Same query key as the OrderSummary quote, so this shares its request. Lines the quote
   // reports as unorderable, or whose higher price wasn't accepted, block continuing; order
   // creation still re-checks stock atomically.
-  const quote = useCartQuote(lines, currency ?? "", couponCode, destination);
+  const quote = useCartQuote(lines, currency ?? "", quoteOptions);
   const blocked = blockedLines(lines, currentLineIssues(lines, quote));
 
-  // `target` lets the step-up resume submit the currency it saved, before the
-  // URL (and so this render's `currency`) has caught up.
-  async function place(values: CheckoutValues, target = currency) {
+  // What will be charged, once the quote covers everything the shopper entered.
+  const detailsComplete = method === "PICKUP" ? !!pickupLocationId : !!shipTo;
+  const priced =
+    detailsComplete &&
+    pricedShipTo === shipTo &&
+    pricedCoupon === couponCode &&
+    (method === "PICKUP" ||
+      (!!shipping.data && (!shipping.data.shippingRequired || !!rate))) &&
+    !!quote.data &&
+    !quote.isFetching &&
+    !quote.isError;
+  const agreed: AgreedTotals | undefined = priced
+    ? {
+        expectedTotalCents: Math.round(quote.data!.finalTotal * 100),
+        shippingQuoteId: (rate && shipping.data?.shippingQuoteId) || undefined,
+        shippingRateId: rate?.rateId,
+      }
+    : undefined;
+
+  // `target` and `totals` let the step-up resume submit what it saved, before
+  // this render has the same currency and prices.
+  async function place(
+    values: CheckoutValues,
+    target = currency,
+    totals = agreed
+  ) {
     const targetLines =
       target === currency ? lines : target ? (groups.get(target) ?? []) : [];
     if (!target || targetLines.length === 0) {
@@ -204,10 +251,15 @@ function DetailsStep() {
       );
       return;
     }
+    if (!totals) {
+      setFormError("Check your total, then continue to confirm your order.");
+      return;
+    }
     setFormError(null);
     const request = buildOrderRequest({
       lines: targetLines,
       currency: target,
+      totals,
       values,
       addresses: saved,
       riskVerificationToken: stepUpToken.current,
@@ -217,12 +269,28 @@ function DetailsStep() {
 
     if (outcome.kind === "stepUp") {
       stepUpToken.current = null;
-      saveCheckoutDraft({ currency: target, values });
+      saveCheckoutDraft({ currency: target, values, totals });
       setStepUp(true);
       return;
     }
     if (outcome.kind === "error") {
-      setFormError(outcome.message);
+      if (outcome.code === "SHIPPING_RATE_EXPIRED") {
+        void queryClient.invalidateQueries({
+          queryKey: checkoutKeys.allShipping,
+        });
+        setFormError(
+          "Shipping prices were out of date, so we're refreshing them. Check your total and continue."
+        );
+      } else if (outcome.code === "QUOTE_CHANGED") {
+        void queryClient.invalidateQueries({ queryKey: ["pricing-quote"] });
+        setFormError(
+          outcome.totalCents === undefined
+            ? outcome.message
+            : `Your total is now ${formatMoney(outcome.totalCents / 100, target)}. Continue if that's right.`
+        );
+      } else {
+        setFormError(outcome.message);
+      }
       return;
     }
 
@@ -287,7 +355,9 @@ function DetailsStep() {
       );
       return;
     }
-    void handleSubmit((values) => place(values, draft.currency))();
+    void handleSubmit((values) =>
+      place(values, draft.currency, draft.totals)
+    )();
     // Runs once per token, after the cart and addresses have loaded.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cartReady, params, addresses.isPending]);
@@ -450,6 +520,23 @@ function DetailsStep() {
           )
         )}
 
+        {method === "DELIVERY" && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Shipping</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <ShippingOptions
+                query={shipping}
+                waiting={!shipTo}
+                selected={rate}
+                onSelect={setChosenRateId}
+                severalSellers={!pickupCompany}
+              />
+            </CardContent>
+          </Card>
+        )}
+
         <Card>
           <CardHeader>
             <CardTitle>Discount</CardTitle>
@@ -467,7 +554,7 @@ function DetailsStep() {
             size="lg"
             className="w-full"
             loading={pending}
-            disabled={blocked.length > 0}
+            disabled={blocked.length > 0 || (detailsComplete && !priced)}
           >
             Continue to payment
           </Button>
@@ -480,8 +567,8 @@ function DetailsStep() {
             </p>
           )}
           <p className="text-center text-xs text-muted-foreground">
-            We reserve your items when you continue. You&apos;ll choose shipping
-            and pay on the next step.
+            We reserve your items when you continue, and you pay on the next
+            step.
           </p>
         </div>
       </form>
@@ -490,8 +577,8 @@ function DetailsStep() {
         <OrderSummary
           lines={lines}
           currency={currency}
-          couponCode={couponCode}
-          destination={destination}
+          quoteOptions={quoteOptions}
+          final={priced}
         />
       </aside>
     </div>
@@ -553,9 +640,9 @@ function PlacedOrderStep({
     <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_380px]">
       <div className="space-y-6">
         <FormAlert variant="success">
-          Your items are reserved. Choose shipping and pay to place the order.
+          Your items are reserved. Pay to place the order.
         </FormAlert>
-        {o.fulfillmentMethod === "DELIVERY" && (
+        {o.fulfillmentMethod === "DELIVERY" && !o.shippingRateId && (
           <ShippingRatePanel order={o} onConfirmed={() => order.refetch()} />
         )}
         <PaymentPanel order={o} publishableKey={publishableKey} />

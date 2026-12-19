@@ -34,6 +34,8 @@ final class OrderRequestKeys {
         ObjectNode body = MAPPER.valueToTree(request);
         // Differs between attempts at the same order: it is only known after the risk step-up.
         body.remove("riskVerificationToken");
+        // Fetching the shipping prices again does not make it another order.
+        body.remove("shippingQuoteId");
         try {
             return TokenHashing.sha256(MAPPER.writeValueAsString(body));
         } catch (JsonProcessingException e) {

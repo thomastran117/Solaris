@@ -4,6 +4,7 @@ import backend.annotations.safeIdentifier.SafeIdentifier;
 import backend.dtos.requests.order.CreateOrderRequest.KitSelectionRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
@@ -39,7 +40,12 @@ public class PricingQuoteRequest {
 
     @Pattern(regexp = "^[A-Z]{3}$", message = "currency must be a 3-letter ISO 4217 code")
     private String currency;
+
+    @DecimalMin(value = "0", message = "shippingAmount cannot be negative")
     private BigDecimal shippingAmount;
+
+    /** Set for pickup: tax is then computed for the store instead of the destination. */
+    private UUID pickupLocationId;
 
     // Optional tax destination. When omitted, the quote returns zero tax (taxSource=NONE) — a preview
     // must not show an estimated tax. When supplied, tax is computed for that jurisdiction.
@@ -49,7 +55,7 @@ public class PricingQuoteRequest {
     @Size(max = 2, message = "destinationState must be a 2-letter code")
     private String destinationState;
 
-    @SafeIdentifier
+    @Pattern(regexp = "^[A-Za-z0-9 \\-]*$", message = "destinationPostalCode is not a valid postal code")
     @Size(max = 20)
     private String destinationPostalCode;
 

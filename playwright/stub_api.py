@@ -199,11 +199,12 @@ def quote_for(body):
     """A /pricing/quote answer: every product line priced like PRODUCT."""
     items = (body or {}).get("items") or []
     subtotal = round(sum(199.99 * int(i.get("quantity", 1)) for i in items), 2)
+    shipping = (body or {}).get("shippingAmount") or 0
     return {
         "lines": [], "appliedPromotions": [], "subtotal": subtotal, "promotionSavings": 0,
-        "couponSavings": 0, "appliedCouponCode": None, "shippingAmount": 0, "shippingSavings": 0,
+        "couponSavings": 0, "appliedCouponCode": None, "shippingAmount": shipping, "shippingSavings": 0,
         "taxableAmount": subtotal, "taxRate": 0, "taxAmount": 0, "taxSource": "NONE",
-        "finalTotal": subtotal, "currency": (body or {}).get("currency") or "USD", "warnings": [],
+        "finalTotal": round(subtotal + shipping, 2), "currency": (body or {}).get("currency") or "USD", "warnings": [],
     }
 
 
@@ -236,7 +237,7 @@ def order_from(body):
         "id": ORDER_ID, "userId": "u1", "items": items, "totalAmount": total,
         "currency": body.get("currency", "USD"), "status": "RESERVED",
         "fulfillmentMethod": body.get("fulfillmentMethod", "DELIVERY"),
-        "shippingCostCents": 0, "shippingRateId": None, "paymentIntentId": None,
+        "shippingCostCents": 999, "shippingRateId": body.get("shippingRateId"), "paymentIntentId": None,
         "paymentClientSecret": None, "createdAt": NOW, "updatedAt": NOW,
     }
     for key in ("shipRecipientName", "shipStreet", "shipCity", "shipState", "shipPostalCode", "shipCountry"):
@@ -471,6 +472,12 @@ class Handler(BaseHTTPRequestHandler):
                 for key in [k for k, v in CART.items() if path in ("/api/cart", f"/api/cart/items/{v['id']}")]:
                     del CART[key]
             return self._send(*ok({"items": list(CART.values()), "skippedItems": 0}))
+        if path == "/api/checkout/shipping-rates" and self.command == "POST":
+            return self._send(*ok({
+                "shippingRequired": True, "shippingQuoteId": "ship-quote-1", "expiresAt": NOW,
+                "rates": [{"rateId": "flat-rate", "carrier": "Flat Rate", "serviceName": "Standard Shipping",
+                           "serviceCode": "FLAT", "estimatedDays": None, "totalCents": 999, "currency": "USD"}],
+            }))
         if path == "/api/addresses":
             if self.command == "POST":
                 return self._send(201, ok({**(body or {}), "id": "addr-1"})[1])

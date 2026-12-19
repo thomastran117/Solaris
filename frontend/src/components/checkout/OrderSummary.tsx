@@ -12,14 +12,19 @@ import {
   toQuoteItems,
 } from "../../lib/checkout";
 import { cn } from "../../lib/cn";
+import type { ShipTo } from "../../types/checkout";
 import { formatMoney } from "../../lib/format";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/Card";
 import { Skeleton } from "../ui/Skeleton";
 
-interface Destination {
-  country?: string;
-  state?: string;
-  postalCode?: string;
+export interface QuoteOptions {
+  couponCode?: string;
+  /** Adds tax for the address. */
+  shipTo?: ShipTo | null;
+  /** Adds tax for the store. */
+  pickupLocationId?: string;
+  /** Price of the chosen shipping rate. */
+  shippingAmount?: number;
 }
 
 /**
@@ -29,8 +34,7 @@ interface Destination {
 export function useCartQuote(
   lines: CartLine[],
   currency: string,
-  couponCode?: string,
-  destination?: Destination
+  { couponCode, shipTo, pickupLocationId, shippingAmount }: QuoteOptions = {}
 ) {
   const items = toQuoteItems(lines);
   const coupon = couponCode?.trim() || undefined;
@@ -40,7 +44,9 @@ export function useCartQuote(
       currency,
       items,
       coupon ?? null,
-      destination ?? null,
+      shipTo ?? null,
+      pickupLocationId ?? null,
+      shippingAmount ?? null,
     ],
     queryFn: () =>
       pricingApi
@@ -48,12 +54,14 @@ export function useCartQuote(
           items,
           currency,
           couponCode: coupon,
-          destinationCountry: destination?.country?.toUpperCase() || undefined,
+          shippingAmount,
+          pickupLocationId: pickupLocationId || undefined,
+          destinationCountry: shipTo?.shipCountry,
           // The quote accepts 2-letter codes only; omit full names rather than guess.
-          destinationState: /^[A-Za-z]{2}$/.test(destination?.state ?? "")
-            ? destination!.state!.toUpperCase()
+          destinationState: /^[A-Za-z]{2}$/.test(shipTo?.shipState ?? "")
+            ? shipTo!.shipState.toUpperCase()
             : undefined,
-          destinationPostalCode: destination?.postalCode || undefined,
+          destinationPostalCode: shipTo?.shipPostalCode,
         })
         .then((r) => r.data),
     enabled: items.length > 0,
@@ -94,19 +102,20 @@ function Row({
 export function OrderSummary({
   lines,
   currency,
-  couponCode,
-  destination,
+  quoteOptions,
+  final = false,
   showLines = true,
-  footnote = "Shipping is chosen after you place the order; tax is added for your delivery address.",
+  footnote = "Shipping and tax are added once you choose how to get your order.",
 }: {
   lines: CartLine[];
   currency: string;
-  couponCode?: string;
-  destination?: Destination;
+  quoteOptions?: QuoteOptions;
+  /** Everything is included, so this is the amount that will be charged. */
+  final?: boolean;
   showLines?: boolean;
   footnote?: string;
 }) {
-  const quote = useCartQuote(lines, currency, couponCode, destination);
+  const quote = useCartQuote(lines, currency, quoteOptions);
   const q = quote.data;
   const issues = currentLineIssues(lines, quote);
   const blocked = blockedLines(lines, issues);
@@ -222,12 +231,23 @@ export function OrderSummary({
                 muted
               />
             )}
+            {q && quoteOptions?.shippingAmount !== undefined && (
+              <Row
+                label="Shipping"
+                value={q.shippingAmount > 0 ? money(q.shippingAmount) : "Free"}
+                muted
+              />
+            )}
             {q && q.taxSource !== "NONE" && (
-              <Row label="Estimated tax" value={money(q.taxAmount)} muted />
+              <Row
+                label={final ? "Tax" : "Estimated tax"}
+                value={money(q.taxAmount)}
+                muted
+              />
             )}
             <div className="border-t pt-2">
               <Row
-                label="Estimated total"
+                label={final ? "Total" : "Estimated total"}
                 value={money(q?.finalTotal ?? cartSubtotal(lines))}
                 strong
               />
@@ -246,7 +266,7 @@ export function OrderSummary({
             {w}
           </p>
         ))}
-        {footnote && (
+        {footnote && !final && (
           <p className="text-xs text-muted-foreground">{footnote}</p>
         )}
       </CardContent>

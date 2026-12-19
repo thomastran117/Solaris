@@ -2,6 +2,7 @@ package backend.services.impl.products;
 
 import org.mockito.ArgumentCaptor;
 import backend.services.pricing.CartContext;
+import backend.repositories.InventoryLocationRepository;
 import backend.repositories.ProductKitRepository;
 import backend.models.core.ProductKit;
 import backend.models.core.KitSlotChoice;
@@ -76,7 +77,7 @@ class PricingQuoteServiceImplTest {
 
         service = new PricingQuoteServiceImpl(
                 pricingEngine, productRepository, variantRepository,
-                bundleRepository, kitRepository, userRepository);
+                bundleRepository, kitRepository, mock(InventoryLocationRepository.class), userRepository);
     }
 
     @Test

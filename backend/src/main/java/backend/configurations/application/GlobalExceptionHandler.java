@@ -3,6 +3,7 @@ package backend.configurations.application;
 import backend.dtos.responses.general.ApiError;
 import backend.dtos.responses.general.ApiResponse;
 import backend.exceptions.http.AppHttpException;
+import backend.exceptions.http.QuoteChangedException;
 import backend.exceptions.http.RiskStepUpRequiredException;
 import backend.security.oauth.InvalidOAuthTokenException;
 import backend.security.oauth.OAuthProviderTransientException;
@@ -153,6 +154,14 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(ex.getStatus())
                 .header("Retry-After", Long.toString(ex.getRetryAfterSeconds()))
                 .body(ApiResponse.error(ex.getMessage(), new ApiError(ex.errorCode(), details)));
+    }
+
+    @ExceptionHandler(QuoteChangedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleQuoteChanged(QuoteChangedException ex) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("detail", ex.getDetail());
+        details.put("totalCents", ex.getTotalCents());
+        return build(ex.getStatus(), ex.getMessage(), ex.errorCode(), details);
     }
 
     @ExceptionHandler(AppHttpException.class)

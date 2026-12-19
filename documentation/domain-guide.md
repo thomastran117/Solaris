@@ -80,6 +80,20 @@ Names, images, and prices on a line are what the buyer was shown. They are never
 
 Once an order can be paid or is under review, its lines leave the cart. If the payment setup fails, they stay. B2B quote orders do not touch the cart.
 
+### Shipping and the final total
+
+`POST /checkout/shipping-rates` prices shipping for a cart and address before anything is reserved. It returns a `shippingQuoteId` and the rates, kept in Redis for 30 minutes and tied to that cart and address. A cart with several sellers is priced as one parcel from the first seller and pays for shipping once. Carts with only gift cards return `shippingRequired: false`.
+
+`POST /orders` then takes `expectedTotalCents`, and for deliveries `shippingQuoteId` and `shippingRateId`. Nothing is held or charged when it is refused:
+
+| Problem | Answer |
+|---|---|
+| Rate missing, unknown, expired, or for another cart or address | `409 SHIPPING_RATE_EXPIRED` |
+| The order would cost something else than `expectedTotalCents` | `409 QUOTE_CHANGED`, with the new `totalCents` |
+| The total is above zero but below Stripe's minimum | `400` |
+
+An order that costs nothing becomes `PAID` without Stripe. Free-shipping promotions reduce the shipping price, and shipping is taxed where the tax rate says so. Orders without a rate, such as B2B quotes, still choose one through `/orders/{id}/shipping-rates`.
+
 ### Order idempotency
 
 `POST /orders` accepts an `Idempotency-Key`. `order_requests` stores its hash with a fingerprint of the body, in the transaction that reserves the stock:
@@ -90,7 +104,7 @@ Once an order can be paid or is under review, its lines leave the cart. If the p
 | Same key, different body | `409` |
 | Same key after the first attempt was rejected, or its payment setup failed | A new attempt: nothing was kept or charged |
 
-`riskVerificationToken` is not part of the fingerprint, so a step-up retry may reuse the key. Keys belong to one buyer and are kept for 30 days.
+`riskVerificationToken` and `shippingQuoteId` are not part of the fingerprint, so a retry after a step-up or with refreshed shipping prices may reuse the key. Keys belong to one buyer and are kept for 30 days.
 
 ## Inventory and Purchasing
 

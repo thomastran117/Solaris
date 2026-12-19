@@ -11,6 +11,7 @@ const { useCheckoutSubmit, checkoutFingerprint } =
 const request: CreateOrderRequest = {
   items: [{ productId: "p1", variantId: null, quantity: 1 }],
   currency: "USD",
+  expectedTotalCents: 1000,
   fulfillmentMethod: "DELIVERY",
   shipRecipientName: "Sam",
 };

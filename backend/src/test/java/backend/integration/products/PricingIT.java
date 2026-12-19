@@ -186,7 +186,7 @@ class PricingIT extends AbstractIntegrationIT {
                 .header("Authorization", bearer(accessTokenFor(user)))
                 .header("User-Agent", TEST_USER_AGENT)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(body)));
+                .content(objectMapper.writeValueAsString(withCheckoutTotals(user, body))));
     }
 
     // ── POST /pricing/quote ───────────────────────────────────────────────────

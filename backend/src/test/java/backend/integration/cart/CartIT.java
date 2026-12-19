@@ -330,7 +330,7 @@ class CartIT extends AbstractIntegrationIT {
                 .header("Authorization", bearer(accessTokenFor(buyer)))
                 .header("User-Agent", TEST_USER_AGENT)
                 .contentType("application/json")
-                .content(objectMapper.writeValueAsString(body));
+                .content(objectMapper.writeValueAsString(withCheckoutTotals(buyer, body)));
         if (key != null) request.header("Idempotency-Key", key);
         return mockMvc.perform(request).andReturn().getResponse();
     }

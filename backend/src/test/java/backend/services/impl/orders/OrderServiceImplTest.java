@@ -245,7 +245,8 @@ class OrderServiceImplTest {
                 fulfillmentEventPublisher,
                 mock(TrackingService.class),
                 orderRequestRepository,
-                mock(backend.services.intf.cart.CartService.class));
+                mock(backend.services.intf.cart.CartService.class),
+                mock(backend.services.intf.checkout.CheckoutShippingService.class));
 
         service.setOrderStatusHistoryRepository(mock(OrderStatusHistoryRepository.class));
         service.setEventPublisher(mock(org.springframework.context.ApplicationEventPublisher.class));
@@ -1436,14 +1437,14 @@ class OrderServiceImplTest {
         when(cacheService.tryLock(any(), any(), anyLong())).thenReturn(true);
     }
 
-    /** Stubs pricingEngine.quote() to return a zero-price result. */
+    /** Stubs pricingEngine.quote() to return a total of 10.00. */
     private void stubPricingSuccess() {
         when(pricingEngine.quote(any(CartContext.class), any())).thenReturn(
                 new PricingResult(List.of(), List.of(),
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                         null, BigDecimal.ZERO, BigDecimal.ZERO,
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, backend.models.enums.TaxSource.NONE,
-                        BigDecimal.ZERO,
+                        BigDecimal.TEN,
                         List.of()));
     }
 
@@ -2805,7 +2806,10 @@ class OrderServiceImplTest {
         order.setCurrency("USD");
         // Lines net to 20.00 but only 15.00 was actually collected (e.g. a $5 coupon). The vendor's
         // commissionable total must be scaled to 15.00 so payout is never based on more than charged.
-        order.setTotalAmount(new BigDecimal("15.00"));
+        // Shipping and tax were charged on top and must not hide that discount.
+        order.setTotalAmount(new BigDecimal("27.50"));
+        order.setShippingCostCents(1000L);
+        order.setTaxAmount(new BigDecimal("2.50"));
 
         OrderItem item = new OrderItem();
         item.setId(TestIds.uuid(10));
