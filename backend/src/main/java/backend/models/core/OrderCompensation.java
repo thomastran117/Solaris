@@ -46,6 +46,10 @@ public class OrderCompensation {
     @Column(nullable = true, length = 500)
     private String errorMessage;
 
+    /** Stripe idempotency suffix of a refund; null for the first refund of a payment. */
+    @Column(nullable = true, length = 64)
+    private String refundKey;
+
     @Column(nullable = false)
     private int attempts = 0;
 

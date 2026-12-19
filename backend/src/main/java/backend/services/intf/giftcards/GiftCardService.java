@@ -31,4 +31,11 @@ public interface GiftCardService {
 
     /** Voids a card (admin only). Subsequent redemption attempts will receive 410 Gone. */
     void voidCard(UUID cardId);
+
+    /**
+     * Voids the cards bought with an order that is being cancelled, in the caller's transaction.
+     *
+     * @throws backend.exceptions.http.ConflictException when one has already been used
+     */
+    void voidForCancelledOrder(UUID orderId);
 }

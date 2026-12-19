@@ -41,6 +41,13 @@ public class PricingQuoteRequest {
     @Pattern(regexp = "^[A-Z]{3}$", message = "currency must be a 3-letter ISO 4217 code")
     private String currency;
 
+    /** Points to use, limited to what fits. Ignored without a signed-in buyer. */
+    @Min(value = 0, message = "loyaltyPointsToRedeem cannot be negative")
+    private Integer loyaltyPointsToRedeem;
+
+    /** Pay with as much store credit as possible. Ignored without a signed-in buyer. */
+    private Boolean useStoreCredit;
+
     @DecimalMin(value = "0", message = "shippingAmount cannot be negative")
     private BigDecimal shippingAmount;
 

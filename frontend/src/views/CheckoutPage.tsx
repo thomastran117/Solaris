@@ -204,11 +204,15 @@ function DetailsStep() {
     method === "DELIVERY"
       ? (rates.find((r) => r.rateId === chosenRateId) ?? cheapestRate(rates))
       : undefined;
+  const [usePoints, setUsePoints] = useState(false);
+  const [useStoreCredit, setUseStoreCredit] = useState(false);
   const quoteOptions: QuoteOptions = {
     couponCode: pricedCoupon,
     shipTo: pricedShipTo,
     pickupLocationId: method === "PICKUP" ? pickupLocationId : undefined,
     shippingAmount: rate && rate.totalCents / 100,
+    usePoints,
+    useStoreCredit,
   };
 
   // Same query key as the OrderSummary quote, so this shares its request. Lines the quote
@@ -216,6 +220,8 @@ function DetailsStep() {
   // creation still re-checks stock atomically.
   const quote = useCartQuote(lines, currency ?? "", quoteOptions);
   const blocked = blockedLines(lines, currentLineIssues(lines, quote));
+
+  const rewards = quote.data?.rewards;
 
   // What will be charged, once the quote covers everything the shopper entered.
   const detailsComplete = method === "PICKUP" ? !!pickupLocationId : !!shipTo;
@@ -233,6 +239,8 @@ function DetailsStep() {
         expectedTotalCents: Math.round(quote.data!.finalTotal * 100),
         shippingQuoteId: (rate && shipping.data?.shippingQuoteId) || undefined,
         shippingRateId: rate?.rateId,
+        loyaltyPointsToRedeem: rewards?.redeemedPoints || undefined,
+        useStoreCredit: !!rewards?.creditApplied || undefined,
       }
     : undefined;
 
@@ -548,6 +556,32 @@ function DetailsStep() {
           </CardContent>
         </Card>
 
+        {rewards &&
+          (rewards.usablePoints > 0 ||
+            (rewards.creditUsable && rewards.creditBalance > 0)) && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Points and store credit</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {rewards.usablePoints > 0 && (
+                  <Checkbox
+                    label={`Use ${rewards.usablePoints.toLocaleString()} points (−${formatMoney(rewards.usablePointsValue, currency)})`}
+                    checked={usePoints}
+                    onChange={(e) => setUsePoints(e.target.checked)}
+                  />
+                )}
+                {rewards.creditUsable && rewards.creditBalance > 0 && (
+                  <Checkbox
+                    label={`Use store credit (${formatMoney(rewards.creditBalance, "USD")} available)`}
+                    checked={useStoreCredit}
+                    onChange={(e) => setUseStoreCredit(e.target.checked)}
+                  />
+                )}
+              </CardContent>
+            </Card>
+          )}
+
         <div className="space-y-3">
           <Button
             type="submit"
@@ -556,7 +590,9 @@ function DetailsStep() {
             loading={pending}
             disabled={blocked.length > 0 || (detailsComplete && !priced)}
           >
-            Continue to payment
+            {agreed?.expectedTotalCents === 0
+              ? "Place order"
+              : "Continue to payment"}
           </Button>
           {blocked.length > 0 && (
             <p className="text-center text-xs font-medium text-danger">

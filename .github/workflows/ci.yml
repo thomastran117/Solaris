@@ -120,7 +120,7 @@ jobs:
             tests: VendorOnboardingIT,VendorPayoutIT,VendorAnalyticsIT,CompanyIT,TeamIT,AnnouncementIT,CompanyFollowIT,CompanyCatalogControllerIT,CompanyCatalogSearchIT,ProfileIT,CompanyWebhookIT
           - shard: 6
             name: customers-admin-analytics
-            tests: CustomerSegmentIT,CustomerCreditIT,CustomerAddressIT,CustomerFeedIT,AnalyticsControllerIT,ForecastingControllerIT,OperationsIT,AdminReportControllerIT,AdminFeedbackIT,ReviewAdminIT,UserAdminIT,SearchAdminIT,CatalogSearchOutageIT,PricingReportControllerIT,ReportIT
+            tests: CustomerSegmentIT,CustomerCreditIT,CheckoutCreditIT,CustomerAddressIT,CustomerFeedIT,AnalyticsControllerIT,ForecastingControllerIT,OperationsIT,AdminReportControllerIT,AdminFeedbackIT,ReviewAdminIT,UserAdminIT,SearchAdminIT,CatalogSearchOutageIT,PricingReportControllerIT,ReportIT
           - shard: 7
             name: subscriptions-returns-support
             tests: CartIT,SavedListIT,LoyaltyIT,CouponIT,SubscriptionIT,CompanyReturnLocationIT,CompanyReturnIT,ReturnIT,SupportTicketIT,InternalNoteIT,FeedbackIT

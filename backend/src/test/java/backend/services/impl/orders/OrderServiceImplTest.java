@@ -246,7 +246,9 @@ class OrderServiceImplTest {
                 mock(TrackingService.class),
                 orderRequestRepository,
                 mock(backend.services.intf.cart.CartService.class),
-                mock(backend.services.intf.checkout.CheckoutShippingService.class));
+                mock(backend.services.intf.checkout.CheckoutShippingService.class),
+                mock(backend.services.intf.customers.CustomerCreditService.class),
+                mock(backend.services.intf.giftcards.GiftCardService.class));
 
         service.setOrderStatusHistoryRepository(mock(OrderStatusHistoryRepository.class));
         service.setEventPublisher(mock(org.springframework.context.ApplicationEventPublisher.class));
@@ -2035,7 +2037,8 @@ class OrderServiceImplTest {
         stubPricingSuccess(); // finalTotal = 0 from pricing, loyalty would make it go to 0 too
         // Override pricing to return non-zero so loyalty has something to deduct
         when(pricingEngine.quote(any(CartContext.class), any())).thenReturn(
-                new PricingResult(List.of(), List.of(),
+                new PricingResult(List.of(new backend.services.pricing.LineBreakdown(0, PRODUCT_ID, null, 1,
+                        new BigDecimal("50.00"), BigDecimal.ZERO, new BigDecimal("50.00"), List.of(), null)), List.of(),
                         new BigDecimal("50.00"), BigDecimal.ZERO, BigDecimal.ZERO,
                         null, BigDecimal.ZERO, BigDecimal.ZERO,
                         BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, backend.models.enums.TaxSource.NONE,

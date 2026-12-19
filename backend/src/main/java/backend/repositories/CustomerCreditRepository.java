@@ -34,6 +34,21 @@ public interface CustomerCreditRepository extends JpaRepository<CustomerCredit, 
     @Query("SELECT c FROM CustomerCredit c WHERE c.user.id = :userId")
     List<CustomerCredit> findAllByUserIdForUpdate(@Param("userId") UUID userId);
 
+    /** The entries that make up {@link #sumBalanceByUserId}. */
+    @Query("SELECT c FROM CustomerCredit c " +
+           "WHERE c.user.id = :userId " +
+           "AND c.type NOT IN ('EXPIRED', 'REVERSED') " +
+           "AND (c.expiresAt IS NULL OR c.expiresAt > :now) " +
+           "ORDER BY c.expiresAt ASC NULLS LAST, c.createdAt ASC")
+    List<CustomerCredit> findActiveByUserId(@Param("userId") UUID userId, @Param("now") Instant now);
+
+    List<CustomerCredit> findAllByRedeemedOnOrderId(UUID orderId);
+
+    /** Credit already given back for an order. Counts by sign: the entry may have expired since. */
+    @Query("SELECT COALESCE(SUM(c.amountCents), 0) FROM CustomerCredit c " +
+           "WHERE c.redeemedOnOrderId = :orderId AND c.amountCents > 0")
+    long sumRefundedOnOrder(@Param("orderId") UUID orderId);
+
     /** Credits that have passed their expiry date and haven't been expired yet. */
     @Query("SELECT c FROM CustomerCredit c " +
            "WHERE c.expiresAt IS NOT NULL AND c.expiresAt <= :now " +

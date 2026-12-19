@@ -129,6 +129,12 @@ public interface PaymentService {
     RefundResult refundPayment(String paymentIntentId, Long amountInCents);
 
     /**
+     * As above, for a payment that has been refunded before. Stripe treats two refunds of the same
+     * amount as one request unless {@code refundKey} differs; a retry must use the same key.
+     */
+    RefundResult refundPayment(String paymentIntentId, Long amountInCents, String refundKey);
+
+    /**
      * Refunds the charge behind a subscription invoice (resolves the invoice's payment intent, then
      * refunds it). Used to auto-refund a renewal whose items are no longer available.
      *

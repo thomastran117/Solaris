@@ -31,5 +31,9 @@ export interface CheckoutShipping {
 /** What the shopper agreed to: the order is refused if it would cost anything else. */
 export type AgreedTotals = Pick<
   CreateOrderRequest,
-  "expectedTotalCents" | "shippingQuoteId" | "shippingRateId"
+  | "expectedTotalCents"
+  | "shippingQuoteId"
+  | "shippingRateId"
+  | "loyaltyPointsToRedeem"
+  | "useStoreCredit"
 >;

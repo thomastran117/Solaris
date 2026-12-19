@@ -73,7 +73,8 @@ class ReturnServicePartialRefundTest {
                 mock(RiskProperties.class),
                 mock(ActivityEventPublisher.class),
                 mock(LoyaltyService.class),
-                mock(AuthAuditLogger.class));
+                mock(AuthAuditLogger.class),
+                org.mockito.Mockito.mock(backend.services.intf.customers.CustomerCreditService.class));
     }
 
     @Test

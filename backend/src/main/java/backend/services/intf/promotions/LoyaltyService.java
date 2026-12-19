@@ -35,6 +35,9 @@ public interface LoyaltyService {
 
     LoyaltyRedemptionQuoteResponse getRedemptionQuote(UUID userId, UUID companyId, int pointsToRedeem);
 
+    /** How many points can be used on goods worth {@code eligibleCents}. */
+    backend.services.pricing.RedeemablePoints getRedeemablePoints(UUID userId, UUID companyId, long eligibleCents);
+
     // -------------------------------------------------------------------------
     // Order integration (called from OrderServiceImpl)
     // -------------------------------------------------------------------------
