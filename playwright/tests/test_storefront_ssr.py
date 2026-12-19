@@ -167,3 +167,14 @@ async def test_server_rendering_never_forwards_credentials(context, base_url):
     ssr_calls = [r for r in new if unique in r["path"]]
     assert ssr_calls, "expected the server render to query the catalog"
     assert all(r["cookie"] is None and r["authorization"] is None for r in ssr_calls)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_api_requests_carry_the_address_that_connected(context, base_url):
+    """A visitor's own X-Forwarded-For must not be the last entry the backend sees."""
+    await context.request.get(f"{base_url}/api/forwarded-probe", headers={"X-Forwarded-For": "203.0.113.66"})
+    entries = [json.loads(line) for line in LOG.read_text(encoding="utf-8").splitlines() if line]
+    probe = [e for e in entries if e["path"] == "/api/forwarded-probe"][-1]
+    sent, connected = [part.strip() for part in probe["forwardedFor"].split(",")]
+    assert sent == "203.0.113.66"
+    assert connected in ("127.0.0.1", "::1", "::ffff:127.0.0.1")

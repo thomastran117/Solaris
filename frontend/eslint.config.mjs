@@ -32,6 +32,8 @@ export default defineConfig([
     "next-env.d.ts",
   ]),
   {
+    // Where eslint-config-next registers the plugins; server/*.cjs is plain Node code.
+    files: ["**/*.{js,jsx,mjs,ts,tsx,mts,cts}"],
     rules: {
       // CLAUDE.md: avoid `any`. Existing occurrences are reported, not blocking.
       "@typescript-eslint/no-explicit-any": "warn",
@@ -66,5 +68,10 @@ export default defineConfig([
     // The sticky site header is the one surface allowed a backdrop blur.
     files: ["src/components/layout/SiteHeader.tsx"],
     rules: { "shopwave/no-raw-palette": ["error", { allowBlur: true }] },
+  },
+  {
+    // Preloaded with `node --require`, which needs CommonJS.
+    files: ["server/**/*.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
   },
 ]);

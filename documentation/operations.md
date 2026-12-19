@@ -39,7 +39,14 @@ Several values are compiled in when the image is built. Rebuild it (`docker comp
 
 #### Client IP addresses behind the frontend
 
-Every API call proxied by the frontend reaches the backend from the frontend container's address. The previous Nginx container behaved the same way. The backend honors `X-Forwarded-For` only from configured trusted proxies (`ClientRequestFilter`), and none are configured by default. Per-IP rate limits on authentication endpoints are therefore shared by all users who go through one frontend instance. If this matters in a deployment, configure trusted proxies once the backend parses forwarded addresses safely. Until then, raise the per-IP limits rather than trusting a client-supplied header.
+Per-IP rate limits need each visitor's own address, but proxied API calls reach the backend from the frontend container. Two parts work together:
+
+- The frontend server preloads `server/forwarded-for.cjs`, which appends the address that connected to it to `X-Forwarded-For`. Next.js alone passes on whatever the visitor sent. Keep `--require ./forwarded-for.cjs` if you start `server.js` yourself.
+- The backend believes `X-Forwarded-For` only from `TRUSTED_PROXIES`. It reads the list from the right, skips trusted proxies, and takes the first other address. Entries a visitor makes up end up further left and are ignored.
+
+Compose trusts only the `frontend` service. Without `TRUSTED_PROXIES` the header is ignored, and all visitors behind one frontend share a limit.
+
+Never trust a proxy that does not append the connecting address, or a range that includes other callers. With Docker, requests to the published backend port arrive from the network's gateway, so do not trust the whole network. If another proxy or load balancer sits in front of the frontend, add its address too, otherwise its address counts as the visitor. Pages rendered on the server call the API from the frontend's own address.
 
 ## Database Migrations
 

@@ -223,7 +223,7 @@ $env:NEXT_PUBLIC_FRONTEND_URL = "http://localhost:3000"
 npm run build
 Copy-Item -Recurse .next/static .next/standalone/.next/static
 Copy-Item -Recurse public .next/standalone/public
-node .next/standalone/server.js           # in its own terminal; serves port 3000
+node --require ./server/forwarded-for.cjs .next/standalone/server.js  # in its own terminal; serves port 3000
 ```
 
 Then install the dependencies and run the suite:

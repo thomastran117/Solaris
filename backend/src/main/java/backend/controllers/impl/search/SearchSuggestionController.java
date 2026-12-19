@@ -1,6 +1,7 @@
 package backend.controllers.impl.search;
 
 import java.util.UUID;
+import backend.http.ClientRequestContext;
 import backend.dtos.responses.search.SearchSuggestionsResponse;
 import backend.exceptions.http.AppHttpException;
 import backend.exceptions.http.BadRequestException;
@@ -42,7 +43,7 @@ public class SearchSuggestionController {
         if (q == null || q.isBlank() || q.length() < 2) {
             throw new BadRequestException("Query must be at least 2 characters");
         }
-        String clientIp = httpRequest.getRemoteAddr();
+        String clientIp = ClientRequestContext.clientIp(httpRequest);
         rateLimitService.enforce("search:suggest", clientIp, SUGGEST_LIMIT, SUGGEST_WINDOW_SECONDS);
         try {
             return ResponseEntity.ok(searchSuggestionService.getSuggestions(marketplaceId, q, limit));

@@ -1067,10 +1067,9 @@ public class EnvironmentSetting {
     }
 
     /**
-     * Trusted reverse-proxy configuration. Forwarded IP headers (X-Forwarded-For, etc.)
-     * are only honoured when the direct remote address matches a trusted proxy.
-     * Entries may be individual IPs or CIDR ranges (e.g. "10.0.0.0/8").
-     * When the list is empty, forwarded headers are ignored and remoteAddr is always used.
+     * Our own reverse proxies. X-Forwarded-For is only honoured from them; see ClientIpResolver.
+     * Entries may be IPs, CIDR ranges (e.g. "10.0.0.0/8"), or host names.
+     * When the list is empty, the header is ignored and remoteAddr is always used.
      */
     public static class Proxy {
         private String trustedProxies = "";
