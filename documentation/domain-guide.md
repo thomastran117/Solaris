@@ -96,6 +96,15 @@ Subscription APIs manage saved payment methods, recurring orders, pause/resume, 
 
 ## Loyalty, Promotions, and Marketing
 
+Prices come from the server, and the quote and the order share one calculation (`PricingEngine`, then `CheckoutTotals`):
+
+1. Promotion rules discount the lines of the company that owns the rule.
+2. A coupon discounts only the lines its company sells, plus products listed on its marketplace when that company operates one. The coupon's minimum counts those lines only.
+3. Shipping and tax are added.
+4. Loyalty points come off the total. Premium members then get 5% off what is left of the goods, not counting tax and shipping.
+
+Prices are never converted. Every item in an order must be priced in the order's currency, and only currencies with two decimals are accepted.
+
 The promotion engine supports coupon and rule evaluation, product bundles, tiered pricing, loyalty accounts and ledgers, tiers, referrals, bonuses, and administrative adjustments. Marketing includes workflows, enrollments, announcements, notification preferences, and delivery channels.
 
 - Backend: `controllers/impl/promotions`, `marketing`, and `notification`

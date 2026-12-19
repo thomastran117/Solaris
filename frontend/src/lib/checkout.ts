@@ -82,6 +82,8 @@ export function unavailableMessage(a: LineAvailability): string {
       return "Out of stock — remove it to continue.";
     case "VARIANT_REQUIRED":
       return "Choose a variant for this item.";
+    case "CURRENCY_MISMATCH":
+      return "Sold in another currency — remove it to continue.";
     default:
       return "No longer available — remove it to continue.";
   }

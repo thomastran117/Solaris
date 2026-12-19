@@ -54,7 +54,8 @@ import java.util.stream.Collectors;
  *   <li>Sort by (priority ASC, non-stackables first, id ASC).
  *   <li>Apply rules in order; non-stackable rules are mutually exclusive — the first
  *       one to fire blocks further non-stackable rules.
- *   <li>Apply coupon (if supplied) on the post-rule subtotal.
+ *   <li>Apply coupon (if supplied) to what is left of the lines its company sells, or lists as
+ *       a marketplace.
  *   <li>Build immutable result.
  * </ol>
  *
@@ -197,15 +198,16 @@ public class PricingEngineImpl implements PricingEngine {
             if (!rule.isStackable()) nonStackableFired = true;
         }
 
-        BigDecimal postPromotionSubtotal = subtotal.subtract(promotionSavings).max(BigDecimal.ZERO);
         BigDecimal couponSavings = BigDecimal.ZERO;
         String appliedCouponCode = null;
         if (coupon != null) {
-            CouponOutcome outcome = applyCoupon(coupon, postPromotionSubtotal, lines, ctx, warnings);
+            CouponOutcome outcome = applyCoupon(coupon, lines, ctx, warnings);
             couponSavings = outcome.saving();
             if (couponSavings.signum() > 0) {
                 appliedCouponCode = coupon.getCode();
             }
+        } else if (ctx.couponCode() != null && !ctx.couponCode().isBlank()) {
+            warnings.add("Coupon code is not valid");
         }
 
         BigDecimal postDiscountSubtotal = subtotal
@@ -362,13 +364,12 @@ public class PricingEngineImpl implements PricingEngine {
 
     /**
      * Mirrors the existing Coupon validation semantics (status, window, minOrderAmount
-     * against post-promotion subtotal, maxUses warning) but does not increment the
+     * against the post-promotion total of the lines it covers, maxUses warning) but does not increment the
      * used-count — the order flow does that atomically at checkout.
      */
     private CouponOutcome applyCoupon(
             Coupon coupon,
-            BigDecimal postPromotionSubtotal,
-            List<WorkingLine> lines,
+            List<WorkingLine> allLines,
             CartContext ctx,
             List<String> warnings) {
         if (coupon.getStatus() != DiscountStatus.ACTIVE) {
@@ -388,21 +389,35 @@ public class PricingEngineImpl implements PricingEngine {
             warnings.add("Coupon redemption limit reached");
             return CouponOutcome.none();
         }
+
+        // A seller must not be made to fund a discount another seller offers.
+        UUID couponCompanyId = coupon.getCompany().getId();
+        List<WorkingLine> lines = allLines.stream()
+                .filter(l -> couponCompanyId.equals(l.companyId())
+                        || couponCompanyId.equals(l.source().marketplaceId()))
+                .toList();
+        if (lines.isEmpty()) {
+            warnings.add("Coupon does not apply to the items in this cart");
+            return CouponOutcome.none();
+        }
+        BigDecimal eligibleTotal = lines.stream()
+                .map(WorkingLine::remaining)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         if (coupon.getMinOrderAmount() != null
-                && postPromotionSubtotal.compareTo(coupon.getMinOrderAmount()) < 0) {
+                && eligibleTotal.compareTo(coupon.getMinOrderAmount()) < 0) {
             warnings.add("Cart below coupon minOrderAmount");
             return CouponOutcome.none();
         }
 
         BigDecimal saving;
         if (coupon.getType() == DiscountType.PERCENTAGE) {
-            saving = postPromotionSubtotal
+            saving = eligibleTotal
                     .multiply(coupon.getValue())
                     .divide(new BigDecimal("100"), 2, RoundingMode.HALF_UP);
         } else {
-            saving = coupon.getValue().min(postPromotionSubtotal);
+            saving = coupon.getValue().min(eligibleTotal);
         }
-        saving = saving.min(postPromotionSubtotal).max(BigDecimal.ZERO)
+        saving = saving.min(eligibleTotal).max(BigDecimal.ZERO)
                 .setScale(2, RoundingMode.HALF_UP);
         if (saving.signum() <= 0) return CouponOutcome.none();
 

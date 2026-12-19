@@ -212,6 +212,13 @@ export function OrderSummary({
                 muted
               />
             )}
+            {!!q?.premiumDiscount && (
+              <Row
+                label="Premium discount"
+                value={`−${money(q.premiumDiscount)}`}
+                muted
+              />
+            )}
             {q && q.taxSource !== "NONE" && (
               <Row label="Estimated tax" value={money(q.taxAmount)} muted />
             )}

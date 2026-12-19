@@ -8,7 +8,7 @@ import java.util.UUID;
  * only (productId, variantId?, quantity) for products or (bundleId, quantity) for bundles;
  * the engine resolves the current unit price from the repository before constructing a CartLine.
  *
- * <p>Invariant: exactly one of {@code productId} / {@code bundleId} is non-null.
+ * <p>Product lines set {@code productId}, bundle lines {@code bundleId}, and kit lines neither.
  *
  * @param index          stable 0-based position in the original request, used for breakdowns
  * @param productId      owning product; null for bundle lines
@@ -17,6 +17,8 @@ import java.util.UUID;
  * @param unitBasePrice  pre-promotion unit price
  * @param companyId      owning company (used to scope rule candidates)
  * @param bundleId       owning bundle; null for product lines
+ * @param marketplaceId  marketplace operator's company when the product is listed there, else null;
+ *                       its coupons cover the line too
  */
 public record CartLine(
         int index,
@@ -25,5 +27,12 @@ public record CartLine(
         int quantity,
         BigDecimal unitBasePrice,
         UUID companyId,
-        UUID bundleId
-) {}
+        UUID bundleId,
+        UUID marketplaceId
+) {
+    /** A line that is not listed on a marketplace. */
+    public CartLine(int index, UUID productId, UUID variantId, int quantity, BigDecimal unitBasePrice,
+                    UUID companyId, UUID bundleId) {
+        this(index, productId, variantId, quantity, unitBasePrice, companyId, bundleId, null);
+    }
+}

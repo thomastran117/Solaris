@@ -1,10 +1,17 @@
 package backend.services.impl.products;
 
+import org.mockito.ArgumentCaptor;
+import backend.services.pricing.CartContext;
+import backend.repositories.ProductKitRepository;
+import backend.models.core.ProductKit;
+import backend.models.core.KitSlotChoice;
+import backend.models.core.KitSlot;
+import backend.models.core.BundleItem;
+import backend.dtos.requests.order.CreateOrderRequest.KitSelectionRequest;
 import backend.dtos.requests.pricing.PricingQuoteRequest;
 import backend.dtos.responses.pricing.LineAvailabilityResponse;
 import backend.dtos.responses.pricing.PricingQuoteResponse;
 import backend.exceptions.http.BadRequestException;
-import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.core.Company;
 import backend.models.core.Product;
 import backend.models.core.ProductBundle;
@@ -30,9 +37,11 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -44,12 +53,14 @@ class PricingQuoteServiceImplTest {
     private static final UUID BUNDLE_ID  = TestIds.uuid(2);
     private static final UUID VARIANT_ID = TestIds.uuid(3);
     private static final UUID COMPANY_ID = TestIds.uuid(4);
+    private static final UUID KIT_ID     = TestIds.uuid(6);
     private static final UUID USER_ID    = TestIds.uuid(5);
 
     private PricingEngine           pricingEngine;
     private ProductRepository       productRepository;
     private ProductVariantRepository variantRepository;
     private BundleRepository        bundleRepository;
+    private ProductKitRepository    kitRepository;
     private UserRepository          userRepository;
 
     private PricingQuoteServiceImpl service;
@@ -60,63 +71,18 @@ class PricingQuoteServiceImplTest {
         productRepository = mock(ProductRepository.class);
         variantRepository = mock(ProductVariantRepository.class);
         bundleRepository  = mock(BundleRepository.class);
+        kitRepository     = mock(ProductKitRepository.class);
         userRepository    = mock(UserRepository.class);
 
         service = new PricingQuoteServiceImpl(
                 pricingEngine, productRepository, variantRepository,
-                bundleRepository, userRepository);
+                bundleRepository, kitRepository, userRepository);
     }
 
     @Test
     void quote_emptyItems_throwsBadRequestException() {
         PricingQuoteRequest req = new PricingQuoteRequest();
         req.setItems(List.of());
-
-        assertThrows(BadRequestException.class, () -> service.quote(req, null));
-    }
-
-    @Test
-    void quote_bundleNotFound_throwsResourceNotFoundException() {
-        PricingQuoteRequest.Item item = new PricingQuoteRequest.Item();
-        item.setBundleId(BUNDLE_ID);
-        item.setQuantity(1);
-        PricingQuoteRequest req = request(item);
-
-        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.empty());
-
-        assertThrows(ResourceNotFoundException.class, () -> service.quote(req, null));
-    }
-
-    @Test
-    void quote_bundleNotActive_throwsBadRequestException() {
-        PricingQuoteRequest.Item item = new PricingQuoteRequest.Item();
-        item.setBundleId(BUNDLE_ID);
-        item.setQuantity(1);
-        PricingQuoteRequest req = request(item);
-
-        ProductBundle bundle = bundle();
-        bundle.setStatus(ProductStatus.DRAFT);
-        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.of(bundle));
-
-        assertThrows(BadRequestException.class, () -> service.quote(req, null));
-    }
-
-    @Test
-    void quote_productNotFound_throwsResourceNotFoundException() {
-        PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
-
-        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.empty());
-
-        assertThrows(ResourceNotFoundException.class, () -> service.quote(req, null));
-    }
-
-    @Test
-    void quote_productNotActive_throwsBadRequestException() {
-        PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
-
-        Product product = product();
-        product.setStatus(ProductStatus.DRAFT);
-        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
 
         assertThrows(BadRequestException.class, () -> service.quote(req, null));
     }
@@ -187,29 +153,6 @@ class PricingQuoteServiceImplTest {
     }
 
     @Test
-    void quote_bundleNotListed_throwsBadRequest() {
-        PricingQuoteRequest.Item item = new PricingQuoteRequest.Item();
-        item.setBundleId(BUNDLE_ID);
-        item.setQuantity(1);
-        PricingQuoteRequest req = request(item);
-
-        ProductBundle bundle = bundle();
-        bundle.setListed(false); // active but not listed
-        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.of(bundle));
-
-        assertThrows(BadRequestException.class, () -> service.quote(req, null));
-    }
-
-    @Test
-    void quote_variantNotFound_throwsResourceNotFound() {
-        PricingQuoteRequest req = request(productItem(PRODUCT_ID, VARIANT_ID));
-        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product()));
-        when(variantRepository.findByIdAndProductId(VARIANT_ID, PRODUCT_ID)).thenReturn(Optional.empty());
-
-        assertThrows(ResourceNotFoundException.class, () -> service.quote(req, null));
-    }
-
-    @Test
     void quote_nullItems_throwsBadRequest() {
         PricingQuoteRequest req = new PricingQuoteRequest();
         req.setItems(null);
@@ -247,14 +190,83 @@ class PricingQuoteServiceImplTest {
         assertTrue(resp.availability().get(0).available());
     }
 
+    // ─── lines that cannot be bought ──────────────────────────────────────────
+
     @Test
-    void quote_productNotActive_throwsBadRequest() {
+    void missingOrWithdrawnItems_areReportedWithoutAPrice() {
+        Product draft = product();
+        draft.setStatus(ProductStatus.DRAFT);
+        assertRejected(productItem(PRODUCT_ID, null), LineAvailabilityResponse.NOT_PURCHASABLE);
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(draft));
+        assertRejected(productItem(PRODUCT_ID, null), LineAvailabilityResponse.NOT_PURCHASABLE);
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product()));
+        assertRejected(productItem(PRODUCT_ID, VARIANT_ID), LineAvailabilityResponse.NOT_PURCHASABLE);
+
+        assertRejected(bundleItem(1), LineAvailabilityResponse.NOT_PURCHASABLE);
+        ProductBundle unlisted = bundle();
+        unlisted.setListed(false);
+        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.of(unlisted));
+        assertRejected(bundleItem(1), LineAvailabilityResponse.NOT_PURCHASABLE);
+        ProductBundle withWithdrawnComponent = bundle();
+        withWithdrawnComponent.setItems(List.of(component(draft, 1)));
+        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.of(withWithdrawnComponent));
+        assertRejected(bundleItem(1), LineAvailabilityResponse.NOT_PURCHASABLE);
+    }
+
+    @Test
+    void itemsInAnotherCurrency_areLeftOut() {
+        Product euro = product();
+        euro.setCurrency("EUR");
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(euro));
+        assertRejected(productItem(PRODUCT_ID, null), LineAvailabilityResponse.CURRENCY_MISMATCH);
+    }
+
+    @Test
+    void unsupportedCurrency_isRejected() {
         PricingQuoteRequest req = request(productItem(PRODUCT_ID, null));
-        Product product = product();
-        product.setStatus(ProductStatus.DRAFT);
-        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
+        req.setCurrency("JPY");
 
         assertThrows(BadRequestException.class, () -> service.quote(req, null));
+    }
+
+    @Test
+    void kit_isPricedFromItsSelections_andInvalidSelectionsAreReported() {
+        Product product = product();
+        product.setStock(5);
+        KitSlot slot = new KitSlot();
+        slot.setId(TestIds.uuid(7));
+        slot.setName("Slot");
+        slot.setMaxQty(2);
+        KitSlotChoice choice = new KitSlotChoice();
+        choice.setProduct(product);
+        choice.setPriceDelta(new BigDecimal("0.01"));
+        slot.setChoices(List.of(choice));
+        ProductKit kit = new ProductKit();
+        kit.setStatus(ProductStatus.ACTIVE);
+        kit.setListed(true);
+        kit.setCompany(product.getCompany());
+        kit.setSlots(List.of(slot));
+        when(kitRepository.findById(KIT_ID)).thenReturn(Optional.of(kit));
+        stubEngine();
+
+        LineAvailabilityResponse line = service.quote(request(kitItem(slot.getId(), 2, 3)), null).availability().get(0);
+        assertEquals(new BigDecimal("100.00"), line.unitPrice());
+        assertEquals(LineAvailabilityResponse.INSUFFICIENT_STOCK, line.reason());
+        assertEquals(2, line.availableQuantity(), "two kits of two units fit in a stock of 5");
+
+        assertRejected(kitItem(slot.getId(), 3, 1), LineAvailabilityResponse.NOT_PURCHASABLE);
+        assertRejected(kitItem(TestIds.uuid(99), 1, 1), LineAvailabilityResponse.NOT_PURCHASABLE);
+    }
+
+    private void assertRejected(PricingQuoteRequest.Item item, String reason) {
+        stubEngine();
+        LineAvailabilityResponse line = service.quote(request(item), null).availability().get(0);
+        assertFalse(line.available());
+        assertEquals(reason, line.reason());
+        assertNull(line.unitPrice());
+        ArgumentCaptor<CartContext> priced = ArgumentCaptor.forClass(CartContext.class);
+        verify(pricingEngine, atLeastOnce()).quote(priced.capture());
+        assertTrue(priced.getValue().lines().isEmpty(), "left out of the totals");
     }
 
     // ─── availability ─────────────────────────────────────────────────────────
@@ -362,6 +374,30 @@ class PricingQuoteServiceImplTest {
         }
     }
 
+    /** The loose units are backordered and take no stock, so the bundle can still have it. */
+    @Test
+    void availability_backorderedLine_leavesStockForTheBundle() {
+        Product product = product();
+        product.setStock(2);
+        product.setBackorderEnabled(true);
+        ProductBundle bundle = bundle();
+        bundle.setItems(List.of(component(product, 2)));
+        when(productRepository.findById(PRODUCT_ID)).thenReturn(Optional.of(product));
+        when(bundleRepository.findById(BUNDLE_ID)).thenReturn(Optional.of(bundle));
+        stubEngine();
+        PricingQuoteRequest.Item loose = productItem(PRODUCT_ID, null);
+        loose.setQuantity(3);
+        PricingQuoteRequest req = request(bundleItem(1), loose);
+
+        assertTrue(service.quote(req, null).availability().stream().allMatch(LineAvailabilityResponse::available));
+
+        // One unit is in stock, so it is taken, and the bundle no longer fits.
+        loose.setQuantity(1);
+        List<LineAvailabilityResponse> lines = service.quote(req, null).availability();
+        assertEquals(LineAvailabilityResponse.OUT_OF_STOCK, lines.get(0).reason());
+        assertTrue(lines.get(1).available());
+    }
+
     @Test
     void stockAvailability_rules() {
         assertTrue(PricingQuoteServiceImpl.stockAvailability(0, 3, null, false).available(), "untracked");
@@ -384,10 +420,36 @@ class PricingQuoteServiceImplTest {
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
-    private PricingQuoteRequest request(PricingQuoteRequest.Item item) {
+    private PricingQuoteRequest request(PricingQuoteRequest.Item... items) {
         PricingQuoteRequest req = new PricingQuoteRequest();
-        req.setItems(List.of(item));
+        req.setItems(List.of(items));
         return req;
+    }
+
+    private PricingQuoteRequest.Item bundleItem(int quantity) {
+        PricingQuoteRequest.Item item = new PricingQuoteRequest.Item();
+        item.setBundleId(BUNDLE_ID);
+        item.setQuantity(quantity);
+        return item;
+    }
+
+    private PricingQuoteRequest.Item kitItem(UUID slotId, int slotQuantity, int quantity) {
+        KitSelectionRequest selection = new KitSelectionRequest();
+        selection.setSlotId(slotId);
+        selection.setProductId(PRODUCT_ID);
+        selection.setQuantity(slotQuantity);
+        PricingQuoteRequest.Item item = new PricingQuoteRequest.Item();
+        item.setKitId(KIT_ID);
+        item.setKitSelections(List.of(selection));
+        item.setQuantity(quantity);
+        return item;
+    }
+
+    private static BundleItem component(Product product, int quantity) {
+        BundleItem item = new BundleItem();
+        item.setProduct(product);
+        item.setQuantity(quantity);
+        return item;
     }
 
     private PricingQuoteRequest.Item productItem(UUID productId, UUID variantId) {
