@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import {
   Elements,
   PaymentElement,
@@ -22,19 +21,25 @@ interface PaymentPanelProps {
   /** From the server (STRIPE_PUBLISHABLE_KEY); null when payments aren't set up. */
   publishableKey: string | null;
   title?: string;
+  /** Path Stripe sends the buyer back to after a redirect (3-D Secure, bank apps). */
+  returnUrl: string;
+  /** Stripe accepted the payment details; the outcome comes from the payment-status API. */
+  onConfirmed: () => void;
 }
 
 /**
  * Collects payment for a RESERVED order with Stripe Payment Element.
  *
  * The client never decides that payment succeeded: after Stripe confirms, the
- * buyer lands on the order page, which shows PAID once the backend has
- * processed Stripe's webhook (live updates over SSE).
+ * caller polls the payment-status API, which reports success only once the
+ * backend has processed Stripe's webhook.
  */
 export function PaymentPanel({
   order,
   publishableKey,
   title = "Payment",
+  returnUrl,
+  onConfirmed,
 }: PaymentPanelProps) {
   const { resolved } = useTheme();
   const clientSecret = order.paymentClientSecret ?? null;
@@ -79,17 +84,28 @@ export function PaymentPanel({
           stripe={stripe}
           options={{ clientSecret, appearance: stripeAppearance(resolved) }}
         >
-          <PaymentForm order={order} />
+          <PaymentForm
+            order={order}
+            returnUrl={returnUrl}
+            onConfirmed={onConfirmed}
+          />
         </Elements>
       </CardContent>
     </Card>
   );
 }
 
-function PaymentForm({ order }: { order: Order }) {
+function PaymentForm({
+  order,
+  returnUrl,
+  onConfirmed,
+}: {
+  order: Order;
+  returnUrl: string;
+  onConfirmed: () => void;
+}) {
   const stripe = useStripe();
   const elements = useElements();
-  const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -110,7 +126,7 @@ function PaymentForm({ order }: { order: Order }) {
         elements,
         redirect: "if_required",
         confirmParams: {
-          return_url: `${window.location.origin}/orders/${order.id}?payment=return`,
+          return_url: new URL(returnUrl, window.location.origin).toString(),
         },
       });
       if (result.error) {
@@ -120,7 +136,7 @@ function PaymentForm({ order }: { order: Order }) {
         );
         return;
       }
-      router.replace(`/orders/${order.id}?placed=1`);
+      onConfirmed();
     } finally {
       setSubmitting(false);
     }

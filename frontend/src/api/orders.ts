@@ -9,6 +9,7 @@ import type {
   ShippingRate,
   TrackingEvent,
   OrderStatus,
+  PaymentStatusInfo,
 } from "../types/order";
 
 export interface ShipOrderRequest {
@@ -35,6 +36,9 @@ export const ordersApi = {
   get: (orderId: string) => api.get<Order>(`/orders/${orderId}`),
 
   getLatest: () => api.get<Order>("/orders/latest"),
+
+  paymentStatus: (orderId: string) =>
+    api.get<PaymentStatusInfo>(`/orders/${orderId}/payment-status`),
 
   cancel: (orderId: string) => api.post<Order>(`/orders/${orderId}/cancel`),
 

@@ -52,51 +52,75 @@ export const emptyAddress: ShippingAddressValues = {
   phoneNumber: "",
 };
 
+const contactEmail = z.email().max(254);
+
+const checkoutFields = z.object({
+  fulfillmentMethod: z.enum(["DELIVERY", "PICKUP"]),
+  /** A saved address id, or NEW_ADDRESS to use `address`. */
+  addressId: z.string(),
+  address: z.object({
+    recipientName: z.string(),
+    street: z.string(),
+    street2: z.string(),
+    city: z.string(),
+    state: z.string(),
+    postalCode: z.string(),
+    country: z.string(),
+    phoneNumber: z.string(),
+  }),
+  saveAddress: z.boolean(),
+  pickupLocationId: z.string(),
+  couponCode: z.string().trim().max(50, "Use 50 characters or fewer"),
+  /** Guests only: where the receipt and order link go. */
+  contactEmail: z.string().trim().optional(),
+});
+type CheckoutFields = z.infer<typeof checkoutFields>;
+
+function requireDetails(
+  values: CheckoutFields,
+  ctx: z.RefinementCtx,
+  guest: boolean
+) {
+  if (guest && !contactEmail.safeParse(values.contactEmail ?? "").success) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["contactEmail"],
+      message: "Enter an email address for your receipt",
+    });
+  }
+  if (values.fulfillmentMethod === "PICKUP") {
+    if (!values.pickupLocationId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["pickupLocationId"],
+        message: "Choose a pickup location",
+      });
+    }
+    return;
+  }
+  if (values.addressId && values.addressId !== NEW_ADDRESS) return;
+  const parsed = shippingAddressSchema.safeParse(values.address);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["address", ...issue.path],
+        message: issue.message,
+      });
+    }
+  }
+}
+
 /**
  * Checkout details. Delivery needs a saved address or a complete new one;
  * pickup needs a location. Fields that don't apply to the chosen method are
  * ignored, so switching methods never blocks submission.
  */
-export const checkoutSchema = z
-  .object({
-    fulfillmentMethod: z.enum(["DELIVERY", "PICKUP"]),
-    /** A saved address id, or NEW_ADDRESS to use `address`. */
-    addressId: z.string(),
-    address: z.object({
-      recipientName: z.string(),
-      street: z.string(),
-      street2: z.string(),
-      city: z.string(),
-      state: z.string(),
-      postalCode: z.string(),
-      country: z.string(),
-      phoneNumber: z.string(),
-    }),
-    saveAddress: z.boolean(),
-    pickupLocationId: z.string(),
-    couponCode: z.string().trim().max(50, "Use 50 characters or fewer"),
-  })
-  .superRefine((values, ctx) => {
-    if (values.fulfillmentMethod === "PICKUP") {
-      if (!values.pickupLocationId) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["pickupLocationId"],
-          message: "Choose a pickup location",
-        });
-      }
-      return;
-    }
-    if (values.addressId && values.addressId !== NEW_ADDRESS) return;
-    const parsed = shippingAddressSchema.safeParse(values.address);
-    if (!parsed.success) {
-      for (const issue of parsed.error.issues) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["address", ...issue.path],
-          message: issue.message,
-        });
-      }
-    }
-  });
-export type CheckoutValues = z.infer<typeof checkoutSchema>;
+export const checkoutSchema = checkoutFields.superRefine((values, ctx) =>
+  requireDetails(values, ctx, false)
+);
+/** Without an account the buyer also gives an email address. */
+export const guestCheckoutSchema = checkoutFields.superRefine((values, ctx) =>
+  requireDetails(values, ctx, true)
+);
+export type CheckoutValues = CheckoutFields;

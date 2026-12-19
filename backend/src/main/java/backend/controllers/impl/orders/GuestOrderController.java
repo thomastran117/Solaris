@@ -7,6 +7,7 @@ import backend.dtos.responses.order.GuestOrderResponse;
 import backend.dtos.responses.order.OrderResponse;
 import backend.dtos.responses.return_.ReturnResponse;
 import backend.exceptions.http.BadRequestException;
+import backend.exceptions.http.CaptchaRejectedException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.http.ClientRequestContext;
 import backend.services.intf.CaptchaService;
@@ -143,7 +144,7 @@ public class GuestOrderController {
 
     private void requireCaptcha(String token, HttpServletRequest http) {
         if (!captchaService.verify(token, ClientRequestContext.clientIp(http))) {
-            throw new BadRequestException("Captcha verification failed.");
+            throw new CaptchaRejectedException();
         }
     }
 }

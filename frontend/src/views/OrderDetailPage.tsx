@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter, useParams, useSearchParams } from "next/navigation";
+import { useRouter, useParams } from "next/navigation";
 import { motion } from "framer-motion";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Package } from "lucide-react";
@@ -16,6 +16,7 @@ import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { PaymentPanel } from "../components/checkout/PaymentPanel";
 import { ordersApi } from "../api/orders";
 import { useOrderStream } from "../hooks/useOrderStream";
+import { paymentStatusKey, usePaymentStatus } from "../hooks/usePaymentStatus";
 import { useAnims } from "../hooks/useAnims";
 import DriverLocationIndicator from "../components/order/DriverLocationIndicator";
 
@@ -28,14 +29,12 @@ export default function OrderDetailPage({
   stripePublishableKey?: string | null;
 }) {
   const { id } = useParams<{ id: string }>();
-  const search = useSearchParams();
-  const justPlaced =
-    search.get("placed") === "1" || search.get("payment") === "return";
   const router = useRouter();
   const qc = useQueryClient();
   const { fadeInUp, stagger } = useAnims();
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const [justPaid, setJustPaid] = useState(false);
 
   const {
     data: order,
@@ -61,6 +60,14 @@ export default function OrderDetailPage({
 
   const { connected, driverLocation } = useOrderStream(id);
 
+  // Only the backend knows whether a payment went through; the URL never decides it.
+  const awaitingPayment = order?.status === "RESERVED";
+  const { data: payment } = usePaymentStatus(id, {
+    justPaid,
+    enabled: awaitingPayment,
+  });
+  const paymentProcessing = awaitingPayment && payment?.status === "PROCESSING";
+
   const hasPickupReady =
     order?.items.some((i) => i.fulfillmentStatus === "PICKUP_READY") ?? false;
 
@@ -74,13 +81,22 @@ export default function OrderDetailPage({
           <ArrowLeft className="h-4 w-4" /> Back to Orders
         </button>
 
-        {justPlaced && order && order.status === "RESERVED" && (
+        {paymentProcessing && (
           <div
             role="status"
             className="mb-6 rounded-xl border border-success/30 bg-success-subtle px-4 py-3 text-sm text-success"
           >
             Thanks! We&apos;re confirming your payment with the bank. This page
-            updates on its own when your order is placed.
+            updates on its own when your order is placed; there&apos;s no need
+            to pay again.
+          </div>
+        )}
+        {awaitingPayment && payment?.status === "FAILED_RETRYABLE" && (
+          <div
+            role="alert"
+            className="mb-6 rounded-xl border border-danger/30 bg-danger-subtle px-4 py-3 text-sm text-danger"
+          >
+            Your payment was declined. Try another card or payment method.
           </div>
         )}
 
@@ -225,15 +241,24 @@ export default function OrderDetailPage({
                   <ShippingRatePanel order={order} />
                 </motion.div>
               )}
-            {order.status === "RESERVED" && order.paymentClientSecret && (
-              <motion.div variants={fadeInUp}>
-                <PaymentPanel
-                  order={order}
-                  publishableKey={stripePublishableKey}
-                  title="Complete payment"
-                />
-              </motion.div>
-            )}
+            {awaitingPayment &&
+              order.paymentClientSecret &&
+              !paymentProcessing && (
+                <motion.div variants={fadeInUp}>
+                  <PaymentPanel
+                    order={order}
+                    publishableKey={stripePublishableKey}
+                    title="Complete payment"
+                    returnUrl={`/orders/${order.id}`}
+                    onConfirmed={() => {
+                      setJustPaid(true);
+                      void qc.invalidateQueries({
+                        queryKey: paymentStatusKey(order.id),
+                      });
+                    }}
+                  />
+                </motion.div>
+              )}
 
             {/* Shipping address */}
             {order.fulfillmentMethod === "DELIVERY" && order.shipStreet && (

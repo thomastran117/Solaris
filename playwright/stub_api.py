@@ -193,6 +193,22 @@ def session_for(base: str, rotated: str) -> tuple[dict, dict]:
 
 ORDER_ID = "77777777-7777-7777-7777-777777777777"
 ORDERS: dict[str, dict] = {}
+GUEST_ORDER_ID = "88888888-8888-8888-8888-888888888888"
+GUEST_TOKEN = "guest-order-token-1"
+
+# What GET .../payment-status reports for each order status.
+PAYMENT_STATUS = {"RESERVED": "PENDING", "PAID": "SUCCEEDED", "UNDER_REVIEW": "UNDER_REVIEW",
+                  "CANCELLED": "CANCELLED", "FAILED": "EXPIRED"}
+
+
+def payment_status(order):
+    status = PAYMENT_STATUS.get(order["status"], "SUCCEEDED")
+    return {
+        "orderId": order["id"], "status": status, "orderStatus": order["status"],
+        "totalAmount": order["totalAmount"], "currency": order["currency"],
+        "holdExpiresAt": NOW if status == "PENDING" else None,
+        "receipt": "SENT" if status == "SUCCEEDED" else "NONE",
+    }
 
 
 def quote_for(body):
@@ -347,6 +363,7 @@ class Handler(BaseHTTPRequestHandler):
                 "idempotencyKey": self.headers.get("Idempotency-Key"),
                 "requestedWith": self.headers.get("X-Requested-With"),
                 "forwardedFor": self.headers.get("X-Forwarded-For"),
+                "orderToken": self.headers.get("X-Order-Token"),
                 "body": body,
             }) + "\n")
 
@@ -365,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json() if self.command in ("POST", "PATCH", "PUT") else None
         # Auth, cart and order bodies are recorded so tests can assert the request shape;
         # the stub only ever sees fixture data.
-        recorded = path.startswith(("/api/auth/", "/api/cart")) or path == "/api/orders"
+        recorded = path.startswith(("/api/auth/", "/api/cart")) or path in ("/api/orders", "/api/guest/orders")
         self._record(self.path, body if recorded else None)
         cookie = self.headers.get("Cookie") or ""
         csrf_ok = self.headers.get("X-Requested-With") == "XMLHttpRequest"
@@ -490,12 +507,29 @@ class Handler(BaseHTTPRequestHandler):
             ORDERS[order["id"]] = order
             CART.clear()
             return self._send(201, ok(order)[1])
-        match = re.match(r"^/api/orders/([^/]+)(/shipping-rates)?$", path)
+        match = re.match(r"^/api/orders/([^/]+)(/shipping-rates|/payment-status)?$", path)
         if match and self.command == "GET":
             order = ORDERS.get(match.group(1))
             if not order:
                 return self._send(*err(404, "NOT_FOUND"))
-            return self._send(*ok([] if match.group(2) else order))
+            extra = match.group(2)
+            return self._send(*ok([] if extra == "/shipping-rates" else payment_status(order) if extra else order))
+        # Guest orders: a captcha and an idempotency key to create, the order's token for the rest.
+        if path == "/api/guest/orders" and self.command == "POST":
+            if len(self.headers.get("Idempotency-Key") or "") < 16:
+                return self._send(*err(400, "BAD_REQUEST"))
+            order = {**order_from((body or {}).get("order") or {}), "id": GUEST_ORDER_ID, "userId": None}
+            ORDERS[order["id"]] = order
+            return self._send(201, ok({"order": order, "accessToken": GUEST_TOKEN})[1])
+        if path == "/api/guest/orders/resend-link" and self.command == "POST":
+            return self._send(202, ok(None)[1])
+        match = re.match(r"^/api/guest/orders/([^/]+)(/payment-status)?$", path)
+        if match and self.command == "GET":
+            order = ORDERS.get(match.group(1))
+            # A wrong token and an unknown order look the same.
+            if not order or match.group(1) != GUEST_ORDER_ID or self.headers.get("X-Order-Token") != GUEST_TOKEN:
+                return self._send(*err(404, "NOT_FOUND"))
+            return self._send(*ok(payment_status(order) if match.group(2) else order))
         # q=outage simulates Elasticsearch being down (the backend answers 503).
         if re.match(rf"^/api/marketplaces/{MP}/catalog/products$", path) and query.get("q") == ["outage"]:
             return self._send(*err(503, "SERVICE_UNAVAILABLE", "Search is temporarily unavailable."))

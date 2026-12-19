@@ -20,6 +20,7 @@ const PRIVATE_PREFIXES = [
   "/b2b/",
   "/cart",
   "/checkout",
+  "/guest/",
   "/login",
   "/auth/",
   "/invite/",

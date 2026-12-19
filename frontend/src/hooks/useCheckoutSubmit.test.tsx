@@ -2,8 +2,15 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreateOrderRequest } from "../types/order";
 
-const { create } = vi.hoisted(() => ({ create: vi.fn() }));
+const { create, guestCreate } = vi.hoisted(() => ({
+  create: vi.fn(),
+  guestCreate: vi.fn(),
+}));
 vi.mock("../api/orders", () => ({ ordersApi: { create } }));
+vi.mock("../api/guestOrders", () => ({
+  guestOrdersApi: { create: guestCreate },
+}));
+const { readGuestOrderToken } = await import("../lib/guestOrderToken");
 
 const { useCheckoutSubmit, checkoutFingerprint } =
   await import("./useCheckoutSubmit");
@@ -36,6 +43,7 @@ function setup() {
 
 beforeEach(() => {
   create.mockReset();
+  guestCreate.mockReset();
   window.sessionStorage.clear();
 });
 
@@ -192,5 +200,121 @@ describe("useCheckoutSubmit", () => {
     expect(checkoutFingerprint(request)).not.toBe(
       checkoutFingerprint({ ...request, currency: "CAD" })
     );
+  });
+
+  describe("as a guest", () => {
+    const captchaError = () =>
+      Object.assign(new Error("HTTP 400"), {
+        isAxiosError: true,
+        response: {
+          status: 400,
+          data: { error: { code: "CAPTCHA_REJECTED" } },
+        },
+      });
+    const guestKeys = () => guestCreate.mock.calls.map((call) => call[1]);
+
+    function guest() {
+      let n = 0;
+      return {
+        contactEmail: " Guest@Example.test ",
+        captcha: vi.fn(() => Promise.resolve(`captcha-${++n}`)),
+      };
+    }
+
+    it("sends the email and a captcha, and keeps the order's token", async () => {
+      guestCreate.mockResolvedValue({
+        data: { order: ORDER, accessToken: "tok-abc" },
+      });
+      const { result } = setup();
+      let outcome;
+      await act(async () => {
+        outcome = await result.current.submit(request, undefined, guest());
+      });
+      expect(outcome).toEqual({ kind: "created", order: ORDER });
+      expect(create).not.toHaveBeenCalled();
+      expect(guestCreate.mock.calls[0][0]).toEqual({
+        contactEmail: "Guest@Example.test",
+        captcha: "captcha-1",
+        order: request,
+      });
+      expect(readGuestOrderToken("o1")).toBe("tok-abc");
+    });
+
+    it("gets a fresh captcha for each retry of a lost response", async () => {
+      guestCreate
+        .mockRejectedValueOnce(networkError())
+        .mockResolvedValueOnce({ data: { order: ORDER, accessToken: "t" } });
+      const { result } = setup();
+      await act(async () => {
+        await result.current.submit(request, undefined, guest());
+      });
+      const [first, second] = guestCreate.mock.calls;
+      expect(first[0].captcha).toBe("captcha-1");
+      expect(second[0].captcha).toBe("captcha-2");
+      expect(second[1]).toBe(first[1]);
+    });
+
+    it("keeps the key when the captcha is refused after a lost response", async () => {
+      guestCreate
+        .mockRejectedValueOnce(networkError())
+        .mockRejectedValueOnce(captchaError());
+      const { result } = setup();
+      let outcome;
+      await act(async () => {
+        outcome = await result.current.submit(request, undefined, guest());
+      });
+      expect(outcome).toMatchObject({
+        kind: "error",
+        message: expect.stringMatching(/won't be charged twice/),
+      });
+      // A later attempt reuses the key, so the first order can't be duplicated.
+      guestCreate.mockResolvedValueOnce({
+        data: { order: ORDER, accessToken: "t" },
+      });
+      await act(async () => {
+        await result.current.submit(request, undefined, guest());
+      });
+      expect(new Set(guestKeys()).size).toBe(1);
+    });
+
+    it("rotates the key when a first attempt's captcha is refused", async () => {
+      guestCreate
+        .mockRejectedValueOnce(captchaError())
+        .mockResolvedValueOnce({ data: { order: ORDER, accessToken: "t" } });
+      const { result } = setup();
+      await act(async () => {
+        await result.current.submit(request, undefined, guest());
+      });
+      await act(async () => {
+        await result.current.submit(request, undefined, guest());
+      });
+      const [first, second] = guestKeys();
+      expect(second).not.toBe(first);
+    });
+
+    it("sends nothing when the captcha can't load", async () => {
+      const { result } = setup();
+      let outcome;
+      await act(async () => {
+        outcome = await result.current.submit(request, undefined, {
+          contactEmail: "g@example.test",
+          captcha: () => Promise.reject(new Error("blocked")),
+        });
+      });
+      expect(outcome).toMatchObject({ kind: "error" });
+      expect(guestCreate).not.toHaveBeenCalled();
+    });
+
+    it("binds the key to the email address", () => {
+      expect(checkoutFingerprint(request, "a@example.test")).not.toBe(
+        checkoutFingerprint(request, "b@example.test")
+      );
+      expect(checkoutFingerprint(request, " A@Example.test")).toBe(
+        checkoutFingerprint(request, "a@example.test")
+      );
+      expect(checkoutFingerprint(request, "a@example.test")).not.toBe(
+        checkoutFingerprint(request)
+      );
+    });
   });
 });
