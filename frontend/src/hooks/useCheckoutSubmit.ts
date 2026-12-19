@@ -51,15 +51,14 @@ const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Places an order with an `Idempotency-Key` that follows the backend contract
- * (OrderController): a claimed key stays claimed for ten minutes and is never
- * released on failure, and a key whose order was stored returns that order.
+ * Places an order with an `Idempotency-Key`. Repeating a key with the same body
+ * returns the order it created; with a different body the backend answers 409.
  *
  * - The key is reused only when the outcome is unknown (no response, or 409
  *   "in flight" after a lost response), so a retry can never create a second
  *   order.
  * - After any definite answer (success, 4xx, 5xx, 428) the key is rotated, so
- *   the next attempt isn't rejected as a duplicate.
+ *   the next attempt places a new order.
  * - It is mirrored to sessionStorage per cart, so reloading mid-request and
  *   resubmitting the same cart reuses it, still treated as unresolved.
  * - Concurrent submits are ignored.

@@ -114,6 +114,40 @@ class StripePaymentServiceImplTest {
     }
 
     @Test
+    void constructWebhookEvent_unreadablePaymentIntentFallsBackToTheRawId() throws Exception {
+        Event event = unreadableEvent("payment_intent.succeeded", "{\"id\":\"pi_1\"}");
+        try (MockedStatic<Webhook> webhook = org.mockito.Mockito.mockStatic(Webhook.class)) {
+            webhook.when(() -> Webhook.constructEvent("{}", "sig", "whsec_123")).thenReturn(event);
+
+            assertEquals("pi_1", service.constructWebhookEvent("{}", "sig").objectId());
+        }
+    }
+
+    /** A dispute with no amount, reason or deadline is worse than a retry. */
+    @Test
+    void constructWebhookEvent_unreadableDisputeIsRejectedSoStripeRetries() throws Exception {
+        Event event = unreadableEvent("charge.dispute.created", "{\"id\":\"dp_1\"}");
+        try (MockedStatic<Webhook> webhook = org.mockito.Mockito.mockStatic(Webhook.class)) {
+            webhook.when(() -> Webhook.constructEvent("{}", "sig", "whsec_123")).thenReturn(event);
+
+            assertThrows(BadRequestException.class, () -> service.constructWebhookEvent("{}", "sig"));
+        }
+    }
+
+    private static Event unreadableEvent(String type, String rawJson) throws Exception {
+        Event event = mock(Event.class);
+        EventDataObjectDeserializer deserializer = mock(EventDataObjectDeserializer.class);
+        when(event.getId()).thenReturn("evt_1");
+        when(event.getType()).thenReturn(type);
+        when(event.getDataObjectDeserializer()).thenReturn(deserializer);
+        when(deserializer.getObject()).thenReturn(Optional.empty());
+        when(deserializer.deserializeUnsafe()).thenThrow(
+                new com.stripe.exception.EventDataObjectDeserializationException("unreadable", rawJson));
+        when(deserializer.getRawJson()).thenReturn(rawJson);
+        return event;
+    }
+
+    @Test
     void constructWebhookEvent_extractsDisputeMetadata() throws Exception {
         Event event = mock(Event.class);
         EventDataObjectDeserializer deserializer = mock(EventDataObjectDeserializer.class);

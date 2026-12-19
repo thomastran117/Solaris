@@ -97,7 +97,8 @@ class OrderStatusHistoryTest {
                 mock(ActivityEventPublisher.class),
                 companyAccessService,
                 fulfillmentEventPublisher,
-                mock(TrackingService.class));
+                mock(TrackingService.class),
+                mock(backend.repositories.OrderRequestRepository.class));
 
         service.setOrderStatusHistoryRepository(historyRepository);
     }

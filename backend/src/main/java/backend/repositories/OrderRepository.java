@@ -91,6 +91,21 @@ public interface OrderRepository extends JpaRepository<Order, java.util.UUID>, O
             """)
     Optional<OrderPaymentView> findExpiredHold(@Param("id") UUID id, @Param("now") Instant now);
 
+    /** Orders waiting for a payment whose hold is still running, in id order; see above for {@code after}. */
+    @Query("""
+            SELECT new backend.repositories.OrderPaymentView(o.id, o.status, o.paymentIntentId) FROM Order o
+            WHERE o.compensated = false
+              AND o.id > :after
+              AND o.status = backend.models.enums.OrderStatus.RESERVED
+              AND o.paymentIntentId IS NOT NULL
+              AND o.createdAt <= :createdBefore
+              AND o.reservationExpiresAt > :now
+            ORDER BY o.id
+            """)
+    List<OrderPaymentView> findAwaitingPayment(@Param("createdBefore") Instant createdBefore,
+                                               @Param("now") Instant now,
+                                               @Param("after") UUID after, Pageable page);
+
     @Query("SELECT o.id FROM Order o WHERE o.paymentIntentId = :paymentIntentId")
     Optional<UUID> findIdByPaymentIntentId(@Param("paymentIntentId") String paymentIntentId);
 

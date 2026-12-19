@@ -22,6 +22,18 @@ public interface OrderService {
     OrderResponse createOrder(UUID userId, CreateOrderRequest request);
 
     /**
+     * As {@link #createOrder(UUID, CreateOrderRequest)}, but repeating the call with the same key
+     * returns the order it already created. A null or blank key gives no such protection.
+     */
+    OrderResponse createOrder(UUID userId, CreateOrderRequest request, String idempotencyKey);
+
+    /**
+     * The order this buyer already created with the key, if any. Finishes the payment setup if it
+     * was interrupted. Throws a conflict when the key was used for a different request.
+     */
+    java.util.Optional<OrderResponse> findOrderForKey(UUID userId, CreateOrderRequest request, String idempotencyKey);
+
+    /**
      * Fetches live carrier shipping rates for a customer's RESERVED, DELIVERY order (Feature 13).
      * Derives origin/destination/parcel from the order and never throws on provider failure —
      * a degraded lookup yields a flat-rate fallback option.

@@ -134,6 +134,7 @@ Keep `SPRING_JPA_HIBERNATE_DDL_AUTO=validate`. Flyway is the only schema owner.
 | `REDIS_PASSWORD`, `REDIS_DATABASE`, `REDIS_TIMEOUT`                         | Redis authentication and client behavior           |
 | `LOCK_TTL_SECONDS`                                                          | Distributed lock lifetime for order/inventory work |
 | `ORDER_STALE_MINUTES`                                                       | How long an unpaid order holds stock (default 15)  |
+| `ORDER_RECONCILE_INTERVAL_MS`                                               | How often open orders are checked against Stripe for lost webhooks (default 300000) |
 | `ORDER_REVIEW_HOLD_HOURS`, `ORDER_REVIEW_APPROVED_HOLD_HOURS`               | Risk-review hold (72) and time to pay after approval (24) |
 | `ORDER_RESERVATION_TTL_SECONDS`                                             | Lifetime of the informational Redis hold manifest  |
 | `PRODUCT_CACHE_TTL_SECONDS`, `PRODUCT_CACHE_TTL_SHORT_SECONDS`              | Product cache lifetimes                            |

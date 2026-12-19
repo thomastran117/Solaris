@@ -103,7 +103,7 @@ class DisputeIT extends AbstractIntegrationIT {
     }
 
     /**
-     * AC 5. The event id differs, so the controller's Redis dedup guard does not fire — this
+     * AC 5. The event id differs, so the event-level dedup does not apply — this
      * proves idempotency comes from the unique index on {@code stripe_dispute_id}.
      */
     @Test

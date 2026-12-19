@@ -201,6 +201,25 @@ class OrderPaymentLifecycleIT extends AbstractIntegrationIT {
         assertEquals(INITIAL_STOCK - 2, stock());
     }
 
+    // ── Reconciliation ────────────────────────────────────────────────────────
+
+    @Test
+    void shouldFindAPaymentWhoseWebhookNeverArrived() throws Exception {
+        Order paid = placeOrder(2);
+        Order unpaid = placeOrder(1);
+        setIntentStatus(paid.getPaymentIntentId(), "succeeded");
+
+        scheduler.reconcilePayments();
+        assertEquals(OrderStatus.RESERVED, reload(paid).getStatus(), "too recent: the webhook may still arrive");
+
+        jdbcTemplate.update("update orders set created_at = now() - interval '6 minutes'");
+        scheduler.reconcilePayments();
+
+        assertEquals(OrderStatus.PAID, reload(paid).getStatus());
+        assertEquals(OrderStatus.RESERVED, reload(unpaid).getStatus());
+        assertEquals(INITIAL_STOCK - 3, stock());
+    }
+
     // ── Expiry ────────────────────────────────────────────────────────────────
 
     @Test

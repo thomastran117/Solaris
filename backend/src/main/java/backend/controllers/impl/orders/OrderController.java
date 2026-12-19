@@ -19,13 +19,13 @@ import backend.dtos.responses.order.OrderStatusHistoryResponse;
 import backend.dtos.responses.order.TrackingEvent;
 import backend.dtos.responses.return_.ReturnResponse;
 import backend.exceptions.http.AppHttpException;
-import backend.exceptions.http.ConflictException;
+import backend.exceptions.http.BadRequestException;
 import backend.exceptions.http.InternalServerErrorException;
 import backend.exceptions.http.ResourceNotFoundException;
 import backend.models.enums.OrderStatus;
 import backend.services.impl.orders.OrderSseService;
+import backend.services.impl.payments.StripeWebhookInbox;
 import backend.services.intf.CacheService;
-import backend.services.intf.IdempotencyService;
 import backend.services.intf.RateLimitService;
 import backend.services.intf.orders.OrderService;
 import backend.services.intf.orders.TrackingService;
@@ -54,16 +54,6 @@ import jakarta.validation.constraints.Min;
 @RequestMapping("/orders")
 public class OrderController {
 
-    /** Claim window for in-flight order creation — long enough to outlast slow payment/risk flows. */
-    private static final long IDEMPOTENCY_CLAIM_TTL_SECONDS = 600;
-
-    /**
-     * How long a successfully processed Stripe {@code event.id} remains in the dedup
-     * cache. Stripe documents a 30-day retry window for at-least-once delivery, so
-     * 31 days keeps us a margin above that.
-     */
-    private static final long STRIPE_EVENT_DEDUP_TTL_SECONDS = 31L * 24 * 60 * 60;
-
     /** Per-user cap on order creation — guards payment-intent quota and DB connections from a runaway client. */
     private static final int ORDER_CREATE_LIMIT = 10;
     private static final int ORDER_CREATE_WINDOW_SECONDS = 60;
@@ -83,7 +73,7 @@ public class OrderController {
     private final SubscriptionService subscriptionService;
     private final VendorPayoutService vendorPayoutService;
     private final VendorOnboardingService vendorOnboardingService;
-    private final IdempotencyService idempotencyService;
+    private final StripeWebhookInbox webhookInbox;
     private final CacheService cacheService;
     private final TrackingService trackingService;
     private final OrderSseService orderSseService;
@@ -98,7 +88,7 @@ public class OrderController {
                            SubscriptionService subscriptionService,
                            VendorPayoutService vendorPayoutService,
                            VendorOnboardingService vendorOnboardingService,
-                           IdempotencyService idempotencyService,
+                           StripeWebhookInbox webhookInbox,
                            CacheService cacheService,
                            TrackingService trackingService,
                            OrderSseService orderSseService,
@@ -112,7 +102,7 @@ public class OrderController {
         this.subscriptionService = subscriptionService;
         this.vendorPayoutService = vendorPayoutService;
         this.vendorOnboardingService = vendorOnboardingService;
-        this.idempotencyService = idempotencyService;
+        this.webhookInbox = webhookInbox;
         this.cacheService = cacheService;
         this.trackingService = trackingService;
         this.orderSseService = orderSseService;
@@ -129,17 +119,11 @@ public class OrderController {
         try {
             UUID userId = resolveUserId();
 
-            // Idempotency: if the caller already created an order under this key, return it
-            // directly so a retried POST doesn't charge the customer twice. This runs BEFORE
-            // the rate limiter: returning an already-created order is a cheap read that creates
-            // no PaymentIntent, so aggressive idempotent retries must not be rejected as 429.
-            // We only engage when a key is provided (back-compat: existing clients still work).
-            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                Optional<UUID> existing = idempotencyService.lookup("order:create", userId, idempotencyKey);
-                if (existing.isPresent()) {
-                    OrderResponse prior = orderService.getOrder(existing.get(), userId);
-                    return ResponseEntity.status(HttpStatus.OK).body(prior);
-                }
+            // A repeated request returns the order it already created. This comes before the rate
+            // limiter: a retry creates nothing, so it must not be rejected as 429.
+            Optional<OrderResponse> prior = orderService.findOrderForKey(userId, request, idempotencyKey);
+            if (prior.isPresent()) {
+                return ResponseEntity.ok(prior.get());
             }
 
             // Cap genuinely new order creation per user so a runaway/abusive client can't
@@ -147,22 +131,8 @@ public class OrderController {
             rateLimitService.enforce("order:create", userId.toString(),
                     ORDER_CREATE_LIMIT, ORDER_CREATE_WINDOW_SECONDS);
 
-            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                // Claim the key so a near-simultaneous duplicate retry doesn't slip
-                // through while the first request is still creating the order.
-                boolean claimed = idempotencyService.claim("order:create", userId, idempotencyKey,
-                        IDEMPOTENCY_CLAIM_TTL_SECONDS);
-                if (!claimed) {
-                    throw new ConflictException("A request with this Idempotency-Key is already in flight");
-                }
-            }
-
-            OrderResponse created = orderService.createOrder(userId, request);
-
-            if (idempotencyKey != null && !idempotencyKey.isBlank()) {
-                idempotencyService.store("order:create", userId, idempotencyKey, created.getId());
-            }
-            return ResponseEntity.status(HttpStatus.CREATED).body(created);
+            return ResponseEntity.status(HttpStatus.CREATED)
+                    .body(orderService.createOrder(userId, request, idempotencyKey));
         } catch (AppHttpException e) {
             throw e;
         } catch (Exception e) {
@@ -310,29 +280,17 @@ public class OrderController {
     public ResponseEntity<Void> stripeWebhook(
             @RequestBody String payload,
             @RequestHeader("Stripe-Signature") String sigHeader) {
-        // No try/catch wrapping the whole body: GlobalExceptionHandler differentiates
-        // AppHttpException (4xx, e.g. bad signature) from Exception (500). A blanket
-        // catch here was turning malformed payloads into 500s, which makes Stripe
-        // retry forever instead of giving up after a 4xx.
+        // Any non-2xx answer makes Stripe send the event again, so errors are left to surface.
         PaymentService.WebhookEvent event = paymentService.constructWebhookEvent(payload, sigHeader);
 
-        // R2-C3: Stripe at-least-once delivery means the same event id can arrive twice.
-        // SETNX-style claim — if another delivery (or another replica) already started
-        // processing this event id, we return 200 OK so Stripe stops retrying without
-        // running the side-effects a second time.
-        String dedupKey = null;
-        if (event.eventId() != null && !event.eventId().isBlank()) {
-            dedupKey = "stripe:event:" + event.eventId();
-            boolean firstDelivery = cacheService.tryLock(dedupKey, "1", STRIPE_EVENT_DEDUP_TTL_SECONDS);
-            if (!firstDelivery) {
-                return ResponseEntity.ok().build();
-            }
-        }
+        webhookInbox.process(StripeWebhookInbox.ORDERS, event, () -> dispatch(event));
+        return ResponseEntity.ok().build();
+    }
 
-        try {
+    private void dispatch(PaymentService.WebhookEvent event) {
         switch (event.type()) {
-                case "payment_intent.succeeded"      -> orderService.handlePaymentSuccess(event.objectId());
-                case "payment_intent.payment_failed" -> orderService.handlePaymentFailure(event.objectId());
+                case "payment_intent.succeeded"      -> orderService.handlePaymentSuccess(requireObjectId(event));
+                case "payment_intent.payment_failed" -> orderService.handlePaymentFailure(requireObjectId(event));
                 case "charge.refunded" -> {
                     String refundId = event.metadata().get("refundId");
                     if (refundId != null && !refundId.isBlank()) {
@@ -406,18 +364,8 @@ public class OrderController {
                         disputeService.handleDisputeClosed(toStripeDispute(event));
                     }
                 }
-            default -> { }
+                default -> { }
         }
-        } catch (RuntimeException e) {
-            // The claim above is taken *before* processing, with a 31-day TTL. If processing
-            // fails, leaving it in place means Stripe's retry of the same event id short-circuits
-            // to 200 at the guard and the event is silently lost — for a dispute, that is a
-            // chargeback nobody ever sees. Release it so the retry can genuinely reprocess.
-            releaseWebhookClaim(dedupKey);
-            throw e;
-        }
-
-        return ResponseEntity.ok().build();
     }
 
     @PostMapping("/support/orders/{orderId}/partial-refund")
@@ -544,23 +492,12 @@ public class OrderController {
         return (UUID) auth.getPrincipal();
     }
 
-    /**
-     * Parses a long from webhook metadata without throwing. Returns {@code defaultValue}
-     * when the field is absent or malformed. A NumberFormatException here would produce
-     * an HTTP 500, causing Stripe to retry the webhook indefinitely.
-     */
-    /**
-     * Drops the dedup claim for a webhook whose processing failed, so Stripe's retry is treated
-     * as a first delivery. Best-effort by design: a Redis failure here must not replace the
-     * original processing error, which is what the caller actually needs to surface.
-     */
-    private void releaseWebhookClaim(String dedupKey) {
-        if (dedupKey == null) return;
-        try {
-            cacheService.delete(dedupKey);
-        } catch (Exception ignored) {
-            // Claim expires on its own TTL; nothing better to do here.
+    /** Acknowledging a payment event we cannot match would lose it; an error makes Stripe retry. */
+    private static String requireObjectId(PaymentService.WebhookEvent event) {
+        if (event.objectId() == null || event.objectId().isBlank()) {
+            throw new BadRequestException("The event has no payment intent id");
         }
+        return event.objectId();
     }
 
     /**
@@ -583,6 +520,11 @@ public class OrderController {
                 Boolean.parseBoolean(meta.get("hasEvidence")));
     }
 
+    /**
+     * Parses a long from webhook metadata without throwing. Returns {@code defaultValue}
+     * when the field is absent or malformed. A NumberFormatException here would produce
+     * an HTTP 500, causing Stripe to retry the webhook indefinitely.
+     */
     private static long safeMetadataLong(java.util.Map<String, String> metadata, String key, long defaultValue) {
         String raw = metadata != null ? metadata.get(key) : null;
         if (raw == null || raw.isBlank()) return defaultValue;

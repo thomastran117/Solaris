@@ -12,7 +12,7 @@ import backend.models.enums.FulfillmentStatus;
 import backend.models.enums.OrderStatus;
 import backend.services.impl.orders.OrderSseService;
 import backend.services.intf.CacheService;
-import backend.services.intf.IdempotencyService;
+import backend.services.impl.payments.StripeWebhookInbox;
 import backend.services.intf.orders.OrderService;
 import backend.services.intf.orders.ReplacementOrderService;
 import backend.services.intf.orders.TrackingService;
@@ -71,7 +71,7 @@ class OrderControllerTest {
     private SubscriptionService subscriptionService;
     private VendorPayoutService vendorPayoutService;
     private VendorOnboardingService vendorOnboardingService;
-    private IdempotencyService idempotencyService;
+    private StripeWebhookInbox webhookInbox;
     private CacheService cacheService;
     private backend.services.intf.RateLimitService rateLimitService;
     private DisputeService disputeService;
@@ -87,7 +87,11 @@ class OrderControllerTest {
         subscriptionService = mock(SubscriptionService.class);
         vendorPayoutService = mock(VendorPayoutService.class);
         vendorOnboardingService = mock(VendorOnboardingService.class);
-        idempotencyService = mock(IdempotencyService.class);
+        webhookInbox = mock(StripeWebhookInbox.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            inv.<Runnable>getArgument(2).run();
+            return null;
+        }).when(webhookInbox).process(any(), any(), any());
         cacheService = mock(CacheService.class);
         rateLimitService = mock(backend.services.intf.RateLimitService.class);
         disputeService = mock(DisputeService.class);
@@ -100,7 +104,7 @@ class OrderControllerTest {
                         subscriptionService,
                         vendorPayoutService,
                         vendorOnboardingService,
-                        idempotencyService,
+                        webhookInbox,
                         cacheService,
                         mock(TrackingService.class),
                         mock(OrderSseService.class),
@@ -119,11 +123,10 @@ class OrderControllerTest {
     }
 
     @Test
-    void createOrder_createsNewOrderAndStoresIdempotencyRecord() throws Exception {
+    void createOrder_passesTheIdempotencyKeyToTheService() throws Exception {
         authenticateAs(USER_ID);
-        when(idempotencyService.lookup("order:create", USER_ID, "idem-1")).thenReturn(Optional.empty());
-        when(idempotencyService.claim("order:create", USER_ID, "idem-1", 600L)).thenReturn(true);
-        when(orderService.createOrder(eq(USER_ID), any())).thenReturn(orderResponse(OrderStatus.RESERVED.name()));
+        when(orderService.findOrderForKey(eq(USER_ID), any(), eq("idem-1"))).thenReturn(Optional.empty());
+        when(orderService.createOrder(eq(USER_ID), any(), eq("idem-1"))).thenReturn(orderResponse(OrderStatus.RESERVED.name()));
 
         mockMvc.perform(post("/orders")
                         .header("Idempotency-Key", "idem-1")
@@ -131,16 +134,12 @@ class OrderControllerTest {
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "items", List.of(Map.of(
                                         "productId", TestIds.uuid(20),
-                                        "quantity", 2
-                                )),
-                                "currency", "USD"
+                                        "quantity", 1
+                                ))
                         ))))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(ORDER_ID.toString()))
                 .andExpect(jsonPath("$.status").value("RESERVED"));
-
-        verify(orderService).createOrder(eq(USER_ID), any());
-        verify(idempotencyService).store("order:create", USER_ID, "idem-1", ORDER_ID);
     }
 
     @Test
@@ -160,14 +159,14 @@ class OrderControllerTest {
                         ))))
                 .andExpect(status().isTooManyRequests());
 
-        verify(orderService, never()).createOrder(eq(USER_ID), any());
+        verify(orderService, never()).createOrder(any(), any(), any());
     }
 
     @Test
-    void createOrder_returnsPriorOrderWhenIdempotencyKeyExists() throws Exception {
+    void createOrder_returnsPriorOrderWithoutSpendingTheRateLimit() throws Exception {
         authenticateAs(USER_ID);
-        when(idempotencyService.lookup("order:create", USER_ID, "idem-2")).thenReturn(Optional.of(ORDER_ID));
-        when(orderService.getOrder(ORDER_ID, USER_ID)).thenReturn(orderResponse(OrderStatus.PAID.name()));
+        when(orderService.findOrderForKey(eq(USER_ID), any(), eq("idem-2")))
+                .thenReturn(Optional.of(orderResponse(OrderStatus.PAID.name())));
 
         mockMvc.perform(post("/orders")
                         .header("Idempotency-Key", "idem-2")
@@ -181,25 +180,8 @@ class OrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("PAID"));
 
-        verify(orderService, never()).createOrder(eq(USER_ID), any());
-    }
-
-    @Test
-    void createOrder_conflictingInFlightClaimReturns409() throws Exception {
-        authenticateAs(USER_ID);
-        when(idempotencyService.lookup("order:create", USER_ID, "idem-3")).thenReturn(Optional.empty());
-        when(idempotencyService.claim("order:create", USER_ID, "idem-3", 60L)).thenReturn(false);
-
-        mockMvc.perform(post("/orders")
-                        .header("Idempotency-Key", "idem-3")
-                        .contentType("application/json")
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "items", List.of(Map.of(
-                                        "productId", TestIds.uuid(20),
-                                        "quantity", 1
-                                ))
-                        ))))
-                .andExpect(status().isConflict());
+        verify(orderService, never()).createOrder(any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(rateLimitService);
     }
 
     @Test
@@ -223,10 +205,10 @@ class OrderControllerTest {
     }
 
     @Test
-    void stripeWebhook_duplicateEventReturnsOkWithoutSideEffects() throws Exception {
+    void stripeWebhook_processesEachEventThroughTheInbox() throws Exception {
         when(paymentService.constructWebhookEvent("{}", "sig"))
                 .thenReturn(new PaymentService.WebhookEvent("evt_1", "payment_intent.succeeded", "pi_1", "payment_intent", Map.of()));
-        when(cacheService.tryLock("stripe:event:evt_1", "1", 2678400L)).thenReturn(false);
+        org.mockito.Mockito.doNothing().when(webhookInbox).process(any(), any(), any());
 
         mockMvc.perform(post("/orders/webhook/stripe")
                         .header("Stripe-Signature", "sig")
@@ -234,7 +216,20 @@ class OrderControllerTest {
                         .content("{}"))
                 .andExpect(status().isOk());
 
+        verify(webhookInbox).process(eq(StripeWebhookInbox.ORDERS), any(), any());
         verify(orderService, never()).handlePaymentSuccess(any());
+    }
+
+    @Test
+    void stripeWebhook_paymentEventWithoutAnIdIsNotAcknowledged() throws Exception {
+        when(paymentService.constructWebhookEvent("{}", "sig"))
+                .thenReturn(new PaymentService.WebhookEvent("evt_1", "payment_intent.succeeded", null, "payment_intent", Map.of()));
+
+        mockMvc.perform(post("/orders/webhook/stripe")
+                        .header("Stripe-Signature", "sig")
+                        .contentType("application/json")
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -250,7 +245,6 @@ class OrderControllerTest {
                                 "refundStatus", "succeeded",
                                 "refundAmountCents", "900"
                         )));
-        when(cacheService.tryLock("stripe:event:evt_2", "1", 2678400L)).thenReturn(true);
 
         mockMvc.perform(post("/orders/webhook/stripe")
                         .header("Stripe-Signature", "sig")
@@ -279,7 +273,6 @@ class OrderControllerTest {
                                 "evidenceDueBy", "1760000000",
                                 "hasEvidence", "false"
                         )));
-        when(cacheService.tryLock("stripe:event:evt_dp_1", "1", 2678400L)).thenReturn(true);
 
         mockMvc.perform(post("/orders/webhook/stripe")
                         .header("Stripe-Signature", "sig")
@@ -307,7 +300,6 @@ class OrderControllerTest {
                 .thenReturn(new PaymentService.WebhookEvent(
                         "evt_dp_2", "charge.dispute.updated", "dp_2", "charge",
                         Map.of("disputeStatus", "under_review")));
-        when(cacheService.tryLock("stripe:event:evt_dp_2", "1", 2678400L)).thenReturn(true);
 
         mockMvc.perform(post("/orders/webhook/stripe")
                         .header("Stripe-Signature", "sig")
@@ -325,7 +317,6 @@ class OrderControllerTest {
                 .thenReturn(new PaymentService.WebhookEvent(
                         "evt_dp_3", "charge.dispute.closed", "dp_3", "charge",
                         Map.of("disputeStatus", "won", "hasEvidence", "true")));
-        when(cacheService.tryLock("stripe:event:evt_dp_3", "1", 2678400L)).thenReturn(true);
 
         mockMvc.perform(post("/orders/webhook/stripe")
                         .header("Stripe-Signature", "sig")
@@ -350,7 +341,6 @@ class OrderControllerTest {
                 .thenReturn(new PaymentService.WebhookEvent(
                         "evt_dp_4", "charge.dispute.created", "dp_4", "charge",
                         Map.of("amountCents", "not-a-number", "evidenceDueBy", "garbage")));
-        when(cacheService.tryLock("stripe:event:evt_dp_4", "1", 2678400L)).thenReturn(true);
 
         mockMvc.perform(post("/orders/webhook/stripe")
                         .header("Stripe-Signature", "sig")
@@ -363,64 +353,6 @@ class OrderControllerTest {
         verify(disputeService).handleDisputeCreated(captor.capture());
         assertEquals(0L, captor.getValue().amountCents());
         assertNull(captor.getValue().evidenceDeadline());
-    }
-
-    /**
-     * The dedup claim is taken before processing with a 31-day TTL. If a failure left it in
-     * place, Stripe's retry would short-circuit to 200 at the guard and the event would be lost
-     * for good — for a dispute, a chargeback nobody ever sees.
-     */
-    @Test
-    void stripeWebhook_releasesEventClaimWhenProcessingFails() throws Exception {
-        when(paymentService.constructWebhookEvent("{}", "sig"))
-                .thenReturn(new PaymentService.WebhookEvent(
-                        "evt_fail", "charge.dispute.created", "dp_fail", "charge", Map.of()));
-        when(cacheService.tryLock("stripe:event:evt_fail", "1", 2678400L)).thenReturn(true);
-        when(disputeService.handleDisputeCreated(any()))
-                .thenThrow(new IllegalStateException("transient DB failure"));
-
-        mockMvc.perform(post("/orders/webhook/stripe")
-                        .header("Stripe-Signature", "sig")
-                        .contentType("application/json")
-                        .content("{}"))
-                .andExpect(status().isInternalServerError());
-
-        verify(cacheService).delete("stripe:event:evt_fail");
-    }
-
-    @Test
-    void stripeWebhook_keepsEventClaimWhenProcessingSucceeds() throws Exception {
-        when(paymentService.constructWebhookEvent("{}", "sig"))
-                .thenReturn(new PaymentService.WebhookEvent(
-                        "evt_ok", "payment_intent.succeeded", "pi_ok", "payment_intent", Map.of()));
-        when(cacheService.tryLock("stripe:event:evt_ok", "1", 2678400L)).thenReturn(true);
-
-        mockMvc.perform(post("/orders/webhook/stripe")
-                        .header("Stripe-Signature", "sig")
-                        .contentType("application/json")
-                        .content("{}"))
-                .andExpect(status().isOk());
-
-        verify(cacheService, never()).delete(any());
-    }
-
-    /** A Redis failure while releasing must not mask the original processing error. */
-    @Test
-    void stripeWebhook_surfacesOriginalErrorWhenClaimReleaseFails() throws Exception {
-        when(paymentService.constructWebhookEvent("{}", "sig"))
-                .thenReturn(new PaymentService.WebhookEvent(
-                        "evt_fail2", "charge.dispute.created", "dp_fail2", "charge", Map.of()));
-        when(cacheService.tryLock("stripe:event:evt_fail2", "1", 2678400L)).thenReturn(true);
-        when(disputeService.handleDisputeCreated(any()))
-                .thenThrow(new IllegalStateException("transient DB failure"));
-        when(cacheService.delete("stripe:event:evt_fail2"))
-                .thenThrow(new RuntimeException("redis down"));
-
-        mockMvc.perform(post("/orders/webhook/stripe")
-                        .header("Stripe-Signature", "sig")
-                        .contentType("application/json")
-                        .content("{}"))
-                .andExpect(status().isInternalServerError());
     }
 
     @Test

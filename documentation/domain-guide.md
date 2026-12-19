@@ -52,6 +52,7 @@ An order is created `RESERVED`: stock, coupon uses, and points are taken, and a 
 | Event | Result |
 |---|---|
 | Payment succeeds | The amount and currency are read back from Stripe. If they match, the order becomes `PAID`. If not, it becomes `FAILED` and is refunded |
+| Payment succeeds but the webhook is lost | A job asks Stripe about open orders older than 5 minutes and records the payment |
 | Card declined | The order stays `RESERVED`, so the buyer can try another card until the hold ends |
 | Hold ends, or the buyer or merchant cancels an unpaid order | The intent is voided first, then everything is released. If Stripe has already collected, an expiring order becomes `PAID` and a cancelled one is refunded. If the payment is still processing, expiry waits and cancelling returns `409` |
 | Cancel after payment (`PAID`, `PACKED`) | Everything is released and the payment is refunded |
@@ -63,6 +64,19 @@ Rules to preserve:
 - Release through `releaseHeldOrder`, in the same transaction as the status change. If it fails, the order keeps its status and the scheduler retries.
 - Never call Stripe inside that transaction. Commit a `PENDING` refund row with the status change and run it after commit.
 - Stock goes back to the locations in `order_item_allocations`.
+- Handle Stripe events through `StripeWebhookInbox`. It records each event in `stripe_webhook_events`, once per endpoint, and acknowledges it only after the handler succeeded. Handlers must still tolerate a repeat, because a crashed delivery is taken over after 5 minutes.
+
+### Order idempotency
+
+`POST /orders` accepts an `Idempotency-Key`. `order_requests` stores its hash with a fingerprint of the body, in the transaction that reserves the stock:
+
+| Repeated request | Result |
+|---|---|
+| Same key, same body | `200` with the same order. A simultaneous duplicate waits for the first one (and may answer `201`). An interrupted payment setup is finished |
+| Same key, different body | `409` |
+| Same key after the first attempt was rejected, or its payment setup failed | A new attempt: nothing was kept or charged |
+
+`riskVerificationToken` is not part of the fingerprint, so a step-up retry may reuse the key. Keys belong to one buyer and are kept for 30 days.
 
 ## Inventory and Purchasing
 
