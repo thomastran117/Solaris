@@ -110,6 +110,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import backend.dtos.requests.order.ReturnOrderRequest;
 import backend.exceptions.http.BadRequestException;
+import backend.services.intf.payments.PaymentService.PaymentIntentResult;
 import backend.exceptions.http.ForbiddenException;
 import backend.models.core.ProductVariant;
 import backend.models.core.RiskAssessment;
@@ -143,6 +144,7 @@ class OrderServiceImplTest {
     private OrderCompensationRepository compensationRepository;
     private CacheService cacheService;
     private RiskReviewRepository riskReviewRepository;
+    private final FailedPaymentAttemptRepository failedPaymentAttemptRepository = mock(FailedPaymentAttemptRepository.class);
     private LoyaltyService loyaltyService;
     private OrderFulfillmentEventPublisher fulfillmentEventPublisher;
     // Additional named mocks for createOrder / webhook tests
@@ -224,7 +226,7 @@ class OrderServiceImplTest {
                 riskEngine,
                 riskAssessmentRepository,
                 riskReviewRepository,
-                mock(FailedPaymentAttemptRepository.class),
+                failedPaymentAttemptRepository,
                 riskProperties,
                 mock(DeviceService.class),
                 mock(EmailVerificationService.class),
@@ -573,8 +575,7 @@ class OrderServiceImplTest {
 
     @Test
     void cancelOrder_reservedOrder_voidsPaymentIntentNotRefund() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.findByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(order));
+        cancellableOrder(OrderStatus.RESERVED);
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.cancelOrder(ORDER_ID, USER_ID);
@@ -585,8 +586,7 @@ class OrderServiceImplTest {
 
     @Test
     void cancelOrder_paidOrder_issuesFullRefundInCents() {
-        Order order = cancellableOrder(OrderStatus.PAID);
-        when(orderRepository.findByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(order));
+        cancellableOrder(OrderStatus.PAID);
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.cancelOrder(ORDER_ID, USER_ID);
@@ -597,16 +597,14 @@ class OrderServiceImplTest {
 
     @Test
     void cancelOrder_shippedOrder_throwsConflict() {
-        Order order = cancellableOrder(OrderStatus.SHIPPED);
-        when(orderRepository.findByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(order));
+        cancellableOrder(OrderStatus.SHIPPED);
 
         assertThrows(ConflictException.class, () -> service.cancelOrder(ORDER_ID, USER_ID));
     }
 
     @Test
     void cancelOrder_setsCancelledStatusAndCustomerRequestReason() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.findByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(order));
+        cancellableOrder(OrderStatus.RESERVED);
 
         ArgumentCaptor<Order> saved = ArgumentCaptor.forClass(Order.class);
         when(orderRepository.save(saved.capture())).thenAnswer(inv -> inv.getArgument(0));
@@ -620,8 +618,7 @@ class OrderServiceImplTest {
 
     @Test
     void cancelOrder_restoresStockForItems() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.findByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(order));
+        cancellableOrder(OrderStatus.RESERVED);
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.cancelOrder(ORDER_ID, USER_ID);
@@ -631,8 +628,7 @@ class OrderServiceImplTest {
 
     @Test
     void cancelOrder_publishesCancelledKafkaEvent() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.findByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(order));
+        cancellableOrder(OrderStatus.RESERVED);
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.cancelOrder(ORDER_ID, USER_ID);
@@ -749,16 +745,16 @@ class OrderServiceImplTest {
     }
 
     @Test
-    void failReservedOrder_withOrphanIntent_cancelsIntentRestoresLoyaltyAndMarksCompensated() {
+    void failReservedOrder_restoresStockAndLoyaltyAndMarksCompensated() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
         stubLockSuccess();
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        service.failReservedOrder(order, "attach failed", "pi_orphan");
+        service.failReservedOrder(order, "attach failed");
 
         assertEquals(OrderStatus.FAILED, order.getStatus());
         assertTrue(order.isCompensated());
-        verify(paymentService).cancelPaymentIntent("pi_orphan");
+        verify(productRepository).restoreStock(PRODUCT_ID, 1);
         verify(loyaltyService).restoreRedeemedPoints(ORDER_ID);
     }
 
@@ -771,7 +767,7 @@ class OrderServiceImplTest {
         stubLockSuccess();
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        service.failReservedOrder(order, "payment failed", null);
+        service.failReservedOrder(order, "payment failed");
 
         // A failed checkout must free the coupon's global usage, not just the per-user counter.
         verify(couponRepository).decrementUsedCount(coupon.getId());
@@ -791,7 +787,7 @@ class OrderServiceImplTest {
         redemption.setRule(rule);
         when(promotionRedemptionRepository.findAllByOrderId(ORDER_ID)).thenReturn(List.of(redemption));
 
-        service.failReservedOrder(order, "payment failed", null);
+        service.failReservedOrder(order, "payment failed");
 
         // A failed checkout must free the promotion's global usage so caps aren't consumed.
         verify(promotionRuleRepository).decrementUsedCount(ruleId);
@@ -827,7 +823,24 @@ class OrderServiceImplTest {
         order.setCreatedAt(Instant.parse("2026-05-19T00:00:00Z"));
         order.setUpdatedAt(Instant.parse("2026-05-19T00:00:00Z"));
         order.setItems(List.of(item));
+        stubStored(order);
         return order;
+    }
+
+    /** Makes the order reachable through the payment-settlement lookups and lets queued refunds run. */
+    private void stubStored(Order order) {
+        backend.repositories.OrderPaymentView view = new backend.repositories.OrderPaymentView(
+                order.getId(), order.getStatus(), order.getPaymentIntentId());
+        when(orderRepository.findPaymentViewById(ORDER_ID)).thenReturn(Optional.of(view));
+        when(orderRepository.findExpiredHold(eq(ORDER_ID), any())).thenReturn(Optional.of(view));
+        when(orderRepository.findPaymentViewByIdAndUserId(ORDER_ID, USER_ID)).thenReturn(Optional.of(view));
+        when(orderRepository.findIdByPaymentIntentId(PAYMENT_INTENT_ID)).thenReturn(Optional.of(ORDER_ID));
+        when(orderRepository.findFreshForUpdate(ORDER_ID)).thenReturn(Optional.of(order));
+        when(compensationRepository.claimForRetry(any())).thenReturn(1);
+    }
+
+    private static PaymentIntentResult intent(String status, long amountCents, String currency) {
+        return new PaymentIntentResult(PAYMENT_INTENT_ID, "secret", amountCents, currency, status, null);
     }
 
     private Order packedPickupOrder() {
@@ -960,65 +973,75 @@ class OrderServiceImplTest {
     }
 
     // -------------------------------------------------------------------------
-    // compensateOrder
+    // expireUnpaidOrder
     // -------------------------------------------------------------------------
 
     @Test
-    void compensateOrder_alreadyCompensated_returnsEarly() {
+    void expireUnpaidOrder_voidsPaymentThenReleasesEverything() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.markCompensated(ORDER_ID)).thenReturn(0); // 0 = already compensated
+        stubLockSuccess();
 
-        service.compensateOrder(order);
+        service.expireUnpaidOrder(ORDER_ID);
 
-        verify(productRepository, never()).restoreStock(any(), anyInt());
-        verify(compensationRepository, never()).save(any());
-    }
-
-    @Test
-    void compensateOrder_reservedOrder_cancelsPaymentAndSetsFailedStatus() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.markCompensated(ORDER_ID)).thenReturn(1);
-        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        service.compensateOrder(order);
-
-        verify(paymentService).cancelPaymentIntent(PAYMENT_INTENT_ID);
+        var inOrder = org.mockito.Mockito.inOrder(paymentService, productRepository);
+        inOrder.verify(paymentService).cancelPaymentIntent(PAYMENT_INTENT_ID);
+        inOrder.verify(productRepository).restoreStock(PRODUCT_ID, 1);
+        verify(loyaltyService).restoreRedeemedPoints(ORDER_ID);
         assertEquals(OrderStatus.FAILED, order.getStatus());
         assertEquals(CancellationReason.STALE_TIMEOUT, order.getCancellationReason());
+        assertTrue(order.isCompensated());
     }
 
     @Test
-    void compensateOrder_restoresStockForEachItem() {
+    void expireUnpaidOrder_alreadyCompensated_restoresNothing() {
+        Order order = cancellableOrder(OrderStatus.FAILED);
+        order.setCompensated(true);
+
+        service.expireUnpaidOrder(ORDER_ID);
+
+        verify(productRepository, never()).restoreStock(any(), anyInt());
+    }
+
+    @Test
+    void expireUnpaidOrder_paymentStillProcessing_keepsTheHold() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.markCompensated(ORDER_ID)).thenReturn(1);
-        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentService.cancelPaymentIntent(PAYMENT_INTENT_ID)).thenThrow(new BadRequestException("cannot cancel"));
+        when(paymentService.retrievePaymentIntent(PAYMENT_INTENT_ID)).thenReturn(intent("processing", 5000L, "usd"));
 
-        service.compensateOrder(order);
+        service.expireUnpaidOrder(ORDER_ID);
 
+        assertEquals(OrderStatus.RESERVED, order.getStatus());
+        verify(productRepository, never()).restoreStock(any(), anyInt());
+    }
+
+    /** Stock must never be released while the intent might still be payable. */
+    @Test
+    void expireUnpaidOrder_stripeUnreachable_keepsTheHold() {
+        Order order = cancellableOrder(OrderStatus.RESERVED);
+        when(paymentService.cancelPaymentIntent(PAYMENT_INTENT_ID)).thenThrow(new RuntimeException("timeout"));
+        when(paymentService.retrievePaymentIntent(PAYMENT_INTENT_ID)).thenThrow(new RuntimeException("timeout"));
+
+        assertThrows(RuntimeException.class, () -> service.expireUnpaidOrder(ORDER_ID));
+
+        assertEquals(OrderStatus.RESERVED, order.getStatus());
+        verify(productRepository, never()).restoreStock(any(), anyInt());
+    }
+
+    @Test
+    void expireUnpaidOrder_reviewNeverDecided_releasesStockAndClosesTheReview() {
+        Order order = cancellableOrder(OrderStatus.UNDER_REVIEW);
+        order.setPaymentIntentId(null);
+        stubStored(order);
+        stubLockSuccess();
+        backend.models.core.RiskReview review = new backend.models.core.RiskReview();
+        when(riskReviewRepository.findByOrderId(ORDER_ID)).thenReturn(Optional.of(review));
+
+        service.expireUnpaidOrder(ORDER_ID);
+
+        assertEquals(OrderStatus.FAILED, order.getStatus());
+        assertEquals(backend.models.enums.RiskReviewStatus.REJECTED, review.getStatus());
         verify(productRepository).restoreStock(PRODUCT_ID, 1);
-    }
-
-    @Test
-    void compensateOrder_restockFails_stillSavesOrderAndReleasesLocks() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.markCompensated(ORDER_ID)).thenReturn(1);
-        when(productRepository.restoreStock(any(), anyInt())).thenThrow(new RuntimeException("DB error"));
-        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        service.compensateOrder(order); // must not throw
-
-        verify(orderRepository).save(order);
-    }
-
-    @Test
-    void compensateOrder_callsLoyaltyClawback() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.markCompensated(ORDER_ID)).thenReturn(1);
-        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        service.compensateOrder(order);
-
-        verify(loyaltyService).restoreRedeemedPoints(ORDER_ID);
+        verify(paymentService, never()).cancelPaymentIntent(any());
     }
 
     // -------------------------------------------------------------------------
@@ -2074,37 +2097,58 @@ class OrderServiceImplTest {
     // =========================================================================
 
     @Test
-    void handlePaymentSuccess_reservedOrder_transitionsToPayAndSaves() {
+    void handlePaymentSuccess_reservedOrder_marksPaid() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.findByPaymentIntentId(PAYMENT_INTENT_ID)).thenReturn(Optional.of(order));
-        when(orderRepository.transitionStatus(ORDER_ID, OrderStatus.RESERVED, OrderStatus.PAID)).thenReturn(1);
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
-        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(paymentService.retrievePaymentIntent(PAYMENT_INTENT_ID)).thenReturn(intent("succeeded", 5000L, "usd"));
 
         service.handlePaymentSuccess(PAYMENT_INTENT_ID);
 
-        verify(orderRepository).save(any(Order.class));
+        assertEquals(OrderStatus.PAID, order.getStatus());
+        assertNonNull(order.getPaidAt());
+        verify(orderRepository).save(order);
     }
 
     @Test
     void handlePaymentSuccess_alreadyPaid_idempotentNoOp() {
-        Order order = cancellableOrder(OrderStatus.PAID);
-        when(orderRepository.findByPaymentIntentId(PAYMENT_INTENT_ID)).thenReturn(Optional.of(order));
-        when(orderRepository.transitionStatus(ORDER_ID, OrderStatus.RESERVED, OrderStatus.PAID)).thenReturn(0); // already done
-        when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(order));
+        cancellableOrder(OrderStatus.PAID);
+        when(paymentService.retrievePaymentIntent(PAYMENT_INTENT_ID)).thenReturn(intent("succeeded", 5000L, "usd"));
 
         service.handlePaymentSuccess(PAYMENT_INTENT_ID);
 
         verify(orderRepository, never()).save(any(Order.class));
+        verify(paymentService, never()).refundPayment(any(), any());
+    }
+
+    @Test
+    void handlePaymentSuccess_currencyMismatch_failsOrderAndRefunds() {
+        Order order = cancellableOrder(OrderStatus.RESERVED);
+        stubLockSuccess();
+        when(paymentService.retrievePaymentIntent(PAYMENT_INTENT_ID)).thenReturn(intent("succeeded", 5000L, "jpy"));
+
+        service.handlePaymentSuccess(PAYMENT_INTENT_ID);
+
+        assertEquals(OrderStatus.FAILED, order.getStatus());
+        verify(paymentService).refundPayment(PAYMENT_INTENT_ID, null);
+    }
+
+    @Test
+    void handlePaymentSuccess_stripeSaysNotSucceeded_isIgnored() {
+        Order order = cancellableOrder(OrderStatus.RESERVED);
+        when(paymentService.retrievePaymentIntent(PAYMENT_INTENT_ID))
+                .thenReturn(intent("requires_payment_method", 5000L, "usd"));
+
+        service.handlePaymentSuccess(PAYMENT_INTENT_ID);
+
+        assertEquals(OrderStatus.RESERVED, order.getStatus());
     }
 
     @Test
     void handlePaymentSuccess_noOrderFound_doesNothing() {
-        when(orderRepository.findByPaymentIntentId("pi_unknown")).thenReturn(Optional.empty());
+        when(orderRepository.findIdByPaymentIntentId("pi_unknown")).thenReturn(Optional.empty());
 
         service.handlePaymentSuccess("pi_unknown"); // must not throw
 
-        verify(orderRepository, never()).save(any(Order.class));
+        verify(paymentService, never()).retrievePaymentIntent(any());
     }
 
     // =========================================================================
@@ -2112,44 +2156,31 @@ class OrderServiceImplTest {
     // =========================================================================
 
     @Test
-    void handlePaymentFailure_reservedOrder_setsFailedAndRestoresStock() {
+    void handlePaymentFailure_reservedOrder_recordsAttemptAndKeepsTheHold() {
         Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.findByPaymentIntentId(PAYMENT_INTENT_ID)).thenReturn(Optional.of(order));
-        when(orderRepository.markCompensated(ORDER_ID)).thenReturn(1);
-        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
         service.handlePaymentFailure(PAYMENT_INTENT_ID);
 
-        assertEquals(OrderStatus.FAILED, order.getStatus());
-        verify(productRepository).restoreStock(PRODUCT_ID, 1);
+        assertEquals(OrderStatus.RESERVED, order.getStatus());
+        verify(failedPaymentAttemptRepository).save(any());
+        verify(productRepository, never()).restoreStock(any(), anyInt());
     }
 
     @Test
-    void handlePaymentFailure_alreadyPaid_skipsProcessing() {
-        Order order = cancellableOrder(OrderStatus.PAID);
-        when(orderRepository.findByPaymentIntentId(PAYMENT_INTENT_ID)).thenReturn(Optional.of(order));
+    void handlePaymentFailure_orderAlreadyPacked_skipsProcessing() {
+        Order order = cancellableOrder(OrderStatus.PACKED);
 
-        service.handlePaymentFailure(PAYMENT_INTENT_ID); // must not throw
+        service.handlePaymentFailure(PAYMENT_INTENT_ID);
 
-        verify(orderRepository, never()).markCompensated(any());
+        assertEquals(OrderStatus.PACKED, order.getStatus());
+        verify(failedPaymentAttemptRepository, never()).save(any());
     }
 
     @Test
     void handlePaymentFailure_noOrderFound_doesNothing() {
-        when(orderRepository.findByPaymentIntentId("pi_unknown")).thenReturn(Optional.empty());
+        when(orderRepository.findIdByPaymentIntentId("pi_unknown")).thenReturn(Optional.empty());
 
         service.handlePaymentFailure("pi_unknown");
-
-        verify(orderRepository, never()).save(any(Order.class));
-    }
-
-    @Test
-    void handlePaymentFailure_alreadyCompensated_skipsProcessing() {
-        Order order = cancellableOrder(OrderStatus.RESERVED);
-        when(orderRepository.findByPaymentIntentId(PAYMENT_INTENT_ID)).thenReturn(Optional.of(order));
-        when(orderRepository.markCompensated(ORDER_ID)).thenReturn(0); // already compensated
-
-        service.handlePaymentFailure(PAYMENT_INTENT_ID);
 
         verify(orderRepository, never()).save(any(Order.class));
     }

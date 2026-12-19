@@ -148,6 +148,18 @@ public class OrderItem {
     @OneToMany(mappedBy = "orderItem", cascade = CascadeType.ALL, orphanRemoval = true)
     private java.util.List<OrderKitSelection> kitSelections = new java.util.ArrayList<>();
 
+    /** Locations this line's units were drawn from. Empty when no location stock was used. */
+    @OneToMany(mappedBy = "orderItem", cascade = CascadeType.ALL, orphanRemoval = true)
+    private java.util.List<OrderItemAllocation> allocations = new java.util.ArrayList<>();
+
+    public void addAllocation(java.util.UUID locationStockId, int quantity) {
+        OrderItemAllocation allocation = new OrderItemAllocation();
+        allocation.setOrderItem(this);
+        allocation.setLocationStockId(locationStockId);
+        allocation.setQuantity(quantity);
+        allocations.add(allocation);
+    }
+
     /**
      * Denormalized FK to the MarketplaceVendor that owns this line item's product.
      * Null for standalone (non-marketplace) orders. Set at order creation time from

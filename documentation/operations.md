@@ -158,7 +158,30 @@ Redis holds caches and transient coordination state. Verify the backend uses `re
 - One-time links live under `ott:{purpose}:live:*` (hashed tokens), with redemption status under `ott:{purpose}:status:*` for seven days after expiry or use. Pre-migration raw keys (`email:verify:*`, `device:verify:*`) are still redeemed until they expire.
 - Sessions live under `refresh:session:*`, `refresh:token:*` (hashed tokens), `refresh:spent:*`, and `refresh:user:*`; revocation markers under `auth:session:revoked:*` and `auth:user:not-before:*`. Key names never contain a raw token.
 - The release that introduced session families stores refresh tokens hashed. Refresh tokens issued before it are not found, so every user signs in once more after that deploy.
-- Investigate lock and reservation timing before changing `LOCK_TTL_SECONDS`, `ORDER_RESERVATION_TTL_SECONDS`, or `ORDER_STALE_MINUTES`.
+- Investigate lock timing before changing `LOCK_TTL_SECONDS`. Losing the `reserve:order:*` keys does not release stock: PostgreSQL decides when a hold ends.
+
+## Payment and Order Troubleshooting
+
+See [payment lifecycle](domain-guide.md#payment-lifecycle) for the rules. These log markers need attention:
+
+| Marker | Meaning | Action |
+|---|---|---|
+| `[REFUND-STUCK]` | A refund failed five times and is no longer retried | Refund the payment intent in Stripe, then set the row's status to `COMPLETED` |
+| `[PAYMENT-MISMATCH]` | Stripe collected a different amount or currency than the order total | The order was failed and refunded automatically. Find out why the amounts differed |
+| `[ORPHAN-PAYMENT]` | A payment arrived for an order that was already closed | Refunded automatically. Occasional entries are normal |
+
+Refunds still owed:
+
+```sql
+select order_id, status, attempts, detail, error_message
+from order_compensations
+where type = 'PAYMENT_REFUND' and status in ('PENDING', 'FAILED')
+order by created_at;
+```
+
+**First deploy of `V4__order_payment_lifecycle.sql`:** earlier releases left paid orders as `RESERVED` and never released expired ones. The first expiry run after the upgrade settles that backlog with Stripe: collected orders become `PAID` and enter fulfilment, and unpaid ones release their stock. Before deploying, list them with `select id, created_at, payment_intent_id from orders where status = 'RESERVED'`, and cancel or refund any old paid order you no longer want to ship.
+
+`Could not close expired order` repeating for one order usually means Stripe is unreachable. The order keeps its stock until Stripe confirms that the payment can no longer succeed.
 
 ## External Integrations
 

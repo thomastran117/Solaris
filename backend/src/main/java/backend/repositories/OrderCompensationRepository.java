@@ -15,13 +15,15 @@ import java.util.List;
 public interface OrderCompensationRepository extends JpaRepository<OrderCompensation, java.util.UUID> {
     List<OrderCompensation> findAllByOrderId(java.util.UUID orderId);
     List<OrderCompensation> findAllByStatus(CompensationStatus status);
-    List<OrderCompensation> findAllByStatusAndAttemptsLessThan(CompensationStatus status, int maxAttempts);
+    List<OrderCompensation> findAllByStatusInAndAttemptsLessThan(
+            java.util.Collection<CompensationStatus> statuses, int maxAttempts);
+    boolean existsByOrderIdAndType(java.util.UUID orderId, backend.models.enums.CompensationType type);
 
     /**
-     * Atomically claims a failed compensation row for retry. Returns 1 if this caller
+     * Atomically claims a queued or failed compensation row. Returns 1 if this caller
      * is the first to claim it, 0 if another scheduler worker already did.
      */
     @Modifying
-    @Query("UPDATE OrderCompensation c SET c.status = 'CLAIMED' WHERE c.id = :id AND c.status = backend.models.enums.CompensationStatus.FAILED")
+    @Query("UPDATE OrderCompensation c SET c.status = 'CLAIMED' WHERE c.id = :id AND c.status IN (backend.models.enums.CompensationStatus.PENDING, backend.models.enums.CompensationStatus.FAILED)")
     int claimForRetry(@Param("id") java.util.UUID id);
 }
